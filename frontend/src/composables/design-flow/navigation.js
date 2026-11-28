@@ -5,7 +5,7 @@ import {
   floorPlanUpload, uploadedPlanUrl, uploadedPlanPath, uploadTotalPing, detectedRooms, planParseIssue,
   cadPlanResult, cadActiveRoomId, cadRoomStatus, cadRoomSnapshots, openingEdits, cadOverview, cadDetectedPlacements,
   spacePhoto, spacePhotoPath, spaceImage, styleRefImage, photoDetection, photoLayoutError,
-  photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt,
+  photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoPlanPrompt,
   result, loading, extraPrompt,
   styleCandidates, styleCandidatePool, candidatesSearched, confirmedStyle, matchedStylePreview,
   lastGeneratedImage, manualMaskPath, refineHistory, textPrompt,
@@ -73,6 +73,7 @@ export function resetFlow() {
   photoBusy.value = ''
   photoStyleId.value = ''
   photoStylePrompt.value = ''
+  photoPlanPrompt.value = ''
   spaceImage.remove()
   styleRefImage.remove()
   result.value = null

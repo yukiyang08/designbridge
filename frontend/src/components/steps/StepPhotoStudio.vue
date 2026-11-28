@@ -1,12 +1,13 @@
 <script setup>
 /**
  * 照片入口（租屋族）。還沒上傳時只引導上傳；上傳後白卡最上方是四個功能（修改風格、調整家具位置、
- * 置換或刪除家具、家具估價清單），不必照順序。每個功能都是左邊大圖、右邊控制欄，
+ * 置換或刪除家具、家具估價清單、重新規劃動線），不必照順序。每個功能都是左邊大圖、右邊控制欄，
  * 版面沿用其他入口的同一功能。每個動作都以目前這一版為底產生新版本。
  */
 import { ref, computed, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import FurnitureMover from '@/components/FurnitureMover.vue'
+import LayoutEditor from '@/components/LayoutEditor.vue'
 import RefineCanvas from '@/components/RefineCanvas.vue'
 import QuotationPanel from '@/components/QuotationPanel.vue'
 import { useDesignFlow } from '@/composables/useDesignFlow'
@@ -16,7 +17,9 @@ const {
   spacePhoto, spacePhotoPath, photoDetection, photoLayoutError, photoBusy, photoLayoutLoading,
   photoVersions, photoCurrent, photoStylePrompt, photoQuoting, currentVersion, editableFurniture, styleVersionIndex,
   styleOptions, styleDemoImages,
+  editPlacements, roomW, roomD, roomTypeForPlan, photoPlanPrompt,
   uploadPhoto, restylePhoto, refinePhoto, quotePhoto, confirmDiscard,
+  autoRelayoutPhoto, resetPhotoLayout, renderPhotoLayout,
 } = useDesignFlow()
 
 const TOOLS = [
@@ -24,6 +27,7 @@ const TOOLS = [
   { key: 'layout',  icon: 'mdi:arrow-all',            title: '調整家具位置' },
   { key: 'replace', icon: 'mdi:swap-horizontal',      title: '置換或刪除家具' },
   { key: 'quote',   icon: 'mdi:receipt-text-outline', title: '家具估價清單' },
+  { key: 'plan',    icon: 'mdi:floor-plan',           title: '重新規劃動線' },
 ]
 const hasPhoto = computed(() => !!spacePhotoPath.value && !!photoDetection.value)
 const tool = ref('style')
@@ -45,6 +49,24 @@ const styleThumb = (id) => photoVersions.value[styleVersionIndex(id)]?.url || st
 // ── 調整家具位置：跟結果頁同一套（FurnitureMover），在目前這一版的圖上直接拖家具 ──
 // 不帶照片的 scene_graph：後端照「沒有排版相機」的圖處理，家具從圖本身切
 const movePlan = computed(() => (currentVersion.value ? { generated_image_path: currentVersion.value.path } : null))
+
+// ── 重新規劃動線：照片轉成俯視平面圖，拖曳或依需求自動重排，再用原照片的家具像素搬到新位置 ──
+const planChanged = computed(() => {
+  const base = photoDetection.value?.baseline || []
+  const now = editPlacements.value
+  if (base.length !== now.length) return true
+  const byId = Object.fromEntries(base.map(p => [p.id, p]))
+  return now.some(p => {
+    const b = byId[p.id]
+    return !b || ['x', 'y', 'w', 'h', 'rotation'].some(k => Math.abs((p[k] || 0) - (b[k] || 0)) > 1e-3)
+  })
+})
+function onPlacements(next) { editPlacements.value = next }
+async function applyPlan() {
+  if (busy.value || !planChanged.value) return
+  await renderPhotoLayout()
+  if (!photoLayoutError.value) tool.value = 'style'   // 生成完回到看圖的頁面
+}
 
 // ── 置換或刪除家具（圖上編輯）──
 const canvasRef = ref(null)
@@ -123,9 +145,17 @@ function savePhotoQuote(q) {
     <div class="ps-work">
       <!-- 左：大圖 -->
       <section class="ps-main">
-        <div class="stage" :class="{ 'stage--canvas': tool === 'replace', 'stage--mover': tool === 'layout' }">
+        <div class="stage" :class="{ 'stage--canvas': tool === 'replace', 'stage--mover': tool === 'layout', 'stage--editor': tool === 'plan' }">
+          <LayoutEditor
+            v-if="tool === 'plan'"
+            :placements="editPlacements"
+            v-model:room-w="roomW"
+            v-model:room-d="roomD"
+            :room-type="roomTypeForPlan"
+            @update:placements="onPlacements"
+          />
           <FurnitureMover
-            v-if="tool === 'layout' && movePlan"
+            v-else-if="tool === 'layout' && movePlan"
             :key="currentVersion.path"
             :image-url="currentVersion.url"
             :plan="movePlan"
@@ -145,7 +175,7 @@ function savePhotoQuote(q) {
         </div>
 
         <!-- 每次生成的版本，可以切回去比較或接著改 -->
-        <div v-if="photoVersions.length > 1" class="versions" aria-label="版本">
+        <div v-if="photoVersions.length > 1 && tool !== 'plan'" class="versions" aria-label="版本">
           <button
             v-for="(v, i) in photoVersions" :key="v.path" type="button" class="ver"
             :class="{ active: i === photoCurrent }" :disabled="busy" :title="v.label"
@@ -202,6 +232,24 @@ function savePhotoQuote(q) {
           <h3 class="side-title"><Icon icon="mdi:cursor-move" aria-hidden="true" /> 移動家具</h3>
           <p class="side-note">在圖上直接拖曳家具到新位置，可以一次搬好幾件，按「套用」後 AI 會補上原位置並融合光影。</p>
           <p class="side-note">第一次會先辨識圖上的家具，約需 40 秒。每次套用都會多一個版本，可以從下方版本列切回去比較。</p>
+        </template>
+
+        <!-- 重新規劃動線 -->
+        <template v-else-if="tool === 'plan'">
+          <h3 class="side-title"><Icon icon="mdi:floor-plan" aria-hidden="true" /> 重新規劃動線</h3>
+          <img :src="photoVersions[0].url" alt="原照片" class="ref-photo" />
+          <p class="side-note">左邊是從照片換算出的俯視平面圖：上方是遠處的牆，下方靠近鏡頭。直接拖曳家具，或寫下需求讓 AI 自動重排。</p>
+          <label class="field-label" for="plan-prompt">想要怎樣的動線？</label>
+          <textarea
+            id="plan-prompt" v-model="photoPlanPrompt" class="db-textarea" rows="2"
+            placeholder="例如：沙發靠窗、走道留寬一點、書桌不要背對門"
+          />
+          <div class="side-actions">
+            <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy" @click="autoRelayoutPhoto">AI 自動重排</button>
+            <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy || !planChanged" @click="resetPhotoLayout">還原原本位置</button>
+          </div>
+          <button type="button" class="db-btn" :disabled="busy || !planChanged" @click="applyPlan">依新動線生成</button>
+          <p class="side-note">生成時沿用照片裡同一件家具的原圖，只補家具搬走後的地板與接縫，牆面與其他家具不重畫。轉了方向或新加的家具才會由 AI 生成。</p>
         </template>
 
         <!-- 置換或刪除家具 -->
@@ -267,7 +315,7 @@ function savePhotoQuote(q) {
   display: flex; flex-direction: column; gap: 0.75rem; height: var(--ps-h); padding-bottom: 0.75rem;
 }
 .ps-top { display: flex; align-items: center; gap: 1rem; flex-shrink: 0; }
-.ps-tabs { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; }
+.ps-tabs { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.5rem; }
 .ps-tab {
   display: flex; align-items: center; justify-content: center; gap: 0.5rem;
   padding: 0.7rem 0.75rem; border: 1px solid #e5e1d8; border-radius: var(--db-radius-pill, 999px);
@@ -297,6 +345,12 @@ function savePhotoQuote(q) {
 /* 圖下方還有分頁列與移動工具列，要先扣掉，圖才不會把工具列擠出框外 */
 .stage--mover { align-items: stretch; overflow-y: auto; }
 .stage--mover :deep(.fm-img) { max-height: calc(var(--ps-h) - 160px); }
+.stage--editor { align-items: stretch; padding: 0.6rem; background: #fff; border: 1px solid #ebe7e0; }
+.stage--editor :deep(.editor) { flex: 1; min-height: 0; }
+.stage--editor :deep(.workspace) { flex: 1; min-height: 0; flex-wrap: nowrap; }
+.stage--editor :deep(.board-viewport) { height: 100%; }
+.stage--editor :deep(.palette-list) { max-height: calc(var(--ps-h) - 260px); }
+.stage--editor :deep(.palette) { width: clamp(150px, 14vw, 225px); }
 
 /* ── 右側控制欄 ── */
 .ps-side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; padding-right: 2px; }
@@ -378,8 +432,8 @@ function savePhotoQuote(q) {
   .ps { height: auto; }
   .ps-top { flex-direction: column; align-items: stretch; }
   .ps-work { grid-template-columns: 1fr; }
-  /* 手機：分頁一列四格（圖示在上），看圖時不留灰邊，只有畫筆／移動需要畫布高度 */
-  .ps-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.35rem; }
+  /* 手機：分頁一列五格（圖示在上），看圖時不留灰邊，只有畫筆／移動需要畫布高度 */
+  .ps-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.35rem; }
   .ps-tab { flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.25rem; border-radius: 12px; font-size: 0.75rem; }
   .stage { min-height: 0; }
   .stage--canvas, .stage--mover { min-height: 360px; }

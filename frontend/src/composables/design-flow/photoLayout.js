@@ -4,7 +4,7 @@ import {
   spacePhoto, spacePhotoPath, photoDetection, photoLayoutLoading, photoLayoutError,
   sceneGraph, editPlacements, roomW, roomD, roomTypeForPlan, roomType,
   floorPlanPath, floorPlanUrl, projectId, spaceInfo,
-  photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoQuoting, styleOptions,
+  photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoPlanPrompt, photoQuoting, styleOptions,
 } from './state'
 import { fengshuiRulesFor } from './fengshui'
 import { uploadFile } from './common'
@@ -62,7 +62,7 @@ export function resetPhotoLayout() {
   if (photoDetection.value) editPlacements.value = photoDetection.value.baseline
 }
 
-// 同一組家具交給 layout agent 重排，門窗用照片偵測到的
+// 同一組家具交給 layout agent 重排，門窗用照片偵測到的；家具只換位置，不增不減
 export async function autoRelayoutPhoto() {
   const det = photoDetection.value
   if (!det || photoLayoutLoading.value) return
@@ -74,7 +74,7 @@ export async function autoRelayoutPhoto() {
       room_w: roomW.value,
       room_d: roomD.value,
       furniture_list: editPlacements.value.map(p => p.type),
-      text_prompt: photoStylePrompt.value,
+      text_prompt: photoPlanPrompt.value.trim() || '重新規劃動線，讓走道順暢、家具配置合理',
       fengshui_rules: fengshuiRulesFor(roomTypeForPlan.value),
       doors: det.doors,
       windows: det.windows,
@@ -83,12 +83,16 @@ export async function autoRelayoutPhoto() {
     const data = await res.json()
     const next = toEditable(data.scene_graph?.furniture_placements)
     if (!next.length) throw new Error('沒有排出任何家具')
-    // layout agent 會重新編 id；同類型依序對回原本的家具，照片上的框才知道是誰被移動
-    const pool = editPlacements.value.map(p => ({ id: p.id, type: p.type }))
-    editPlacements.value = next.map(p => {
+    // layout agent 會重新編 id；同類型依序對回原本的家具，照片上的框才知道是誰被移動。
+    // 它多排的家具丟掉（照片裡沒有，只能憑空生成），沒排到的留在原位
+    const pool = [...editPlacements.value]
+    const matched = []
+    for (const p of next) {
       const i = pool.findIndex(o => o.type === p.type)
-      return i < 0 ? p : { ...p, id: pool.splice(i, 1)[0].id }
-    })
+      if (i >= 0) matched.push({ ...p, id: pool.splice(i, 1)[0].id })
+    }
+    if (!matched.length) throw new Error('排出的家具對不上照片裡的家具')
+    editPlacements.value = [...matched, ...pool]
   } catch (e) {
     photoLayoutError.value = `自動重排失敗：${e.message}`
   } finally {
@@ -200,9 +204,11 @@ export function renderPhotoLayout() {
       detected: det.furniture_placements,
       baseline: det.baseline,
       placements: editPlacements.value,
+      room_w: roomW.value,
+      room_d: roomD.value,
     })
     if (!res.ok) throw new Error(await errorDetail(res))
-    pushVersion(await res.json(), '新的家具位置', false)
+    pushVersion(await res.json(), '新的動線', false)
   })
 }
 
