@@ -579,13 +579,25 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
 
     inpaint = photo_move_inpaint(vf, geom, task_id)
 
+    room = (request.room_w, request.room_d) if request.room_w and request.room_d else None
+    res = None
+    if Config.PHOTO_MOVE_MODE == "regen" and room:
+        from designbridge.layout.photo_regen import regen_layout
+        try:
+            res = regen_layout(
+                request.image_path, geom, request.detected, request.baseline, request.placements, room,
+                Path("artifacts/render"), task_id, segment=sam2_mask_from_box, hfov_deg=Config.PHOTO_MOVE_HFOV,
+                candidates=Config.PHOTO_REGEN_CANDIDATES, added_inpaint=inpaint, height_of=furniture_height,
+            )
+        except Exception as e:  # noqa: BLE001  生成版任何一步失敗都退回剪貼版
+            print(f"[photo_move] 生成版失敗，改用剪貼：{type(e).__name__}: {e}")
+            res = None
     try:
-        res = move_furniture_in_photo(
+        res = res or move_furniture_in_photo(
             request.image_path, geom, request.detected, request.baseline, request.placements,
             Path("artifacts/render"), task_id,
             inpaint=inpaint, segment=sam2_mask_from_box, height_of=furniture_height,
-            room=(request.room_w, request.room_d) if request.room_w and request.room_d else None,
-            hfov_deg=Config.PHOTO_MOVE_HFOV,
+            room=room, hfov_deg=Config.PHOTO_MOVE_HFOV,
         )
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e))
