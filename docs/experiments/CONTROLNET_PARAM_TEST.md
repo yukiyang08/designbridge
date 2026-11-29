@@ -1,3 +1,4 @@
+
 # ControlNet 參數測試結果
 
 測試腳本：[`scripts/controlnet_bench.py`](../scripts/controlnet_bench.py)
@@ -14,29 +15,34 @@
 
 ## 結果總覽
 
-| 組合 | 耗時 | 畫質觀察 |
-|---|---|---|
-| steps=10, end=1.0 | 33.2s | 遠處窗景有雜訊絲狀偽影，燈具形狀變形 |
-| steps=14, end=1.0 | 22.9s | **最差**——整片金色雜訊纏繞窗戶，家具幾何扭曲，植物位置怪異 |
-| steps=20, end=1.0（目前預設） | 36.0s | 最乾淨——沙發、地板、窗簾都正常，細節最完整 |
-| steps=10, end=0.7 | 29.1s | 乾淨，窗簾自然，沙發正常，僅遠景稍微單調 |
-| steps=14, end=0.7 | 34.8s | 乾淨，人字拼地板、家具幾何都對，效果接近 20 步版本 |
+| 組合                          | 耗時  | 畫質觀察                                                           |
+| ----------------------------- | ----- | ------------------------------------------------------------------ |
+| steps=10, end=1.0             | 33.2s | 遠處窗景有雜訊絲狀偽影，燈具形狀變形                               |
+| steps=14, end=1.0             | 22.9s | **最差**——整片金色雜訊纏繞窗戶，家具幾何扭曲，植物位置怪異 |
+| steps=20, end=1.0（目前預設） | 36.0s | 最乾淨——沙發、地板、窗簾都正常，細節最完整                       |
+| steps=10, end=0.7             | 29.1s | 乾淨，窗簾自然，沙發正常，僅遠景稍微單調                           |
+| steps=14, end=0.7             | 34.8s | 乾淨，人字拼地板、家具幾何都對，效果接近 20 步版本                 |
 
 ## 圖片對照
 
 ### steps=10, control_end=1.0（33.2s）
+
 ![steps10_end1.0](images/controlnet_test/steps10_end1.0.png)
 
 ### steps=14, control_end=1.0（22.9s）—— 最差
+
 ![steps14_end1.0](images/controlnet_test/steps14_end1.0.png)
 
 ### steps=20, control_end=1.0（36.0s）—— 目前預設，畫質最好
+
 ![steps20_end1.0](images/controlnet_test/steps20_end1.0.png)
 
 ### steps=10, control_end=0.7（29.1s）
+
 ![steps10_end0.7](images/controlnet_test/steps10_end0.7.png)
 
 ### steps=14, control_end=0.7（34.8s）—— 推薦組合
+
 ![steps14_end0.7](images/controlnet_test/steps14_end0.7.png)
 
 ## 結論
@@ -60,22 +66,24 @@ depth_conditioning_scale = min(depth_conditioning_scale, Config.PROJECTED_DEPTH_
 ```
 
 `0.7` 超過正式上限兩倍以上，導致：
+
 - **沙發變箱子**——depth map 裡家具本來就是純箱型（見下方原始 depth map），conditioning_scale 太高逼模型死板貼著箱子輪廓畫
 - **窗戶變雜訊**——depth map 上半部是平滑漸層（沒有紋理資訊），conditioning_scale 太高逼模型硬把這片「沒資訊」的區域解讀成畫面內容
 
 ### 原始 depth map
+
 ![depth_map](images/controlnet_test/source_depth_map.png)
 （家具是純幾何箱型，牆面/窗戶是平滑漸層——這就是為什麼 conditioning_scale 太高會逼出箱型沙發跟雜訊窗戶）
 
 ### 修正後（conditioning_scale=0.3，符合正式上限）
 
-| 組合 | 耗時 | 結果 |
-|---|---|---|
-| steps=10, end=1.0 | — | ❌ fal.ai 圖片上傳暫時性錯誤（跟參數無關） |
-| steps=14, end=1.0 | 11.6s | ✅ 正常客廳、窗外有樹景、沙發正常布紋 |
+| 組合                          | 耗時  | 結果                                        |
+| ----------------------------- | ----- | ------------------------------------------- |
+| steps=10, end=1.0             | —    | ❌ fal.ai 圖片上傳暫時性錯誤（跟參數無關）  |
+| steps=14, end=1.0             | 11.6s | ✅ 正常客廳、窗外有樹景、沙發正常布紋       |
 | steps=20, end=1.0（目前預設） | 12.8s | ✅ 最完整——窗外城市天際線、沙發細節最豐富 |
-| steps=10, end=0.7 | — | ❌ 同樣上傳暫時性錯誤 |
-| steps=14, end=0.7 | 9.6s | ✅ 正常，木地板、扶手椅、窗外樹景自然 |
+| steps=10, end=0.7             | —    | ❌ 同樣上傳暫時性錯誤                       |
+| steps=14, end=0.7             | 9.6s  | ✅ 正常，木地板、扶手椅、窗外樹景自然       |
 
 ![cs0.3_steps14_end1.0](images/controlnet_test/cs0.3_steps14_end1.0.png)
 ![cs0.3_steps20_end1.0](images/controlnet_test/cs0.3_steps20_end1.0.png)
