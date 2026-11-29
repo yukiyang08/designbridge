@@ -560,7 +560,7 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
     from designbridge.core.nodes import visual_preprocessing_local
     from designbridge.layout.camera_projection import furniture_height
     from designbridge.layout.photo_geometry import resolve_floor_geometry
-    from designbridge.layout.photo_move import move_furniture_in_photo
+    from designbridge.layout.photo_move import lock_cut_items, move_furniture_in_photo
     from designbridge.render.inpaint import sam2_mask_from_box
 
     _require_artifact_file(request.photo_path, 404, user_id)
@@ -580,12 +580,13 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
     inpaint = photo_move_inpaint(vf, geom, task_id)
 
     room = (request.room_w, request.room_d) if request.room_w and request.room_d else None
+    placements, locked = lock_cut_items(request.detected, request.baseline, request.placements)
     res = None
     if Config.PHOTO_MOVE_MODE == "regen" and room:
         from designbridge.layout.photo_regen import regen_layout
         try:
             res = regen_layout(
-                request.image_path, geom, request.detected, request.baseline, request.placements, room,
+                request.image_path, geom, request.detected, request.baseline, placements, room,
                 Path("artifacts/render"), task_id, segment=sam2_mask_from_box, hfov_deg=Config.PHOTO_MOVE_HFOV,
                 candidates=Config.PHOTO_REGEN_CANDIDATES, added_inpaint=inpaint, height_of=furniture_height,
             )
@@ -594,7 +595,7 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
             res = None
     try:
         res = res or move_furniture_in_photo(
-            request.image_path, geom, request.detected, request.baseline, request.placements,
+            request.image_path, geom, request.detected, request.baseline, placements,
             Path("artifacts/render"), task_id,
             inpaint=inpaint, segment=sam2_mask_from_box, height_of=furniture_height,
             room=room, hfov_deg=Config.PHOTO_MOVE_HFOV,
@@ -602,11 +603,13 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e))
     if not res["image_path"]:
-        raise HTTPException(status_code=400, detail="家具位置沒有變動")
+        raise HTTPException(status_code=400, detail="家具位置沒有變動" + ("（被照片邊緣切到、只拍到一部分的家具不能搬）" if locked else ""))
     return {
         "status": "success",
         "task_id": task_id,
         "generated_image_path": res["image_path"],
         "generated_image_url": _artifact_url(res["image_path"]),
         **{k: res[k] for k in ("moved", "turned", "removed", "added", "pasted")},
+        "out_of_view": res.get("out_of_view") or [],
+        "locked": locked,
     }

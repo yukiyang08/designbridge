@@ -224,3 +224,14 @@ def test_moved_box_with_room_moves_in_meters_from_photo_contact():
     old, new = _item("a", 0.1), _item("a", 0.1 + 1.0 / 4.0)   # 房寬 4 m：右移 1 m
     box, s = pm.moved_box(PinholeGeom(), old, new, (40, 50, 60, 70), (1.0, 1.0), room=(4.0, 4.0))
     assert s == pytest.approx(1.0) and box == pytest.approx((60, 50, 80, 70))
+
+
+def test_edge_cut_locks_only_partly_visible_furniture():
+    assert pm.edge_cut([0.17, 0.78, 0.39, 1.0])          # 床頭櫃：底緣被切掉
+    assert pm.edge_cut([0.0, 0.3, 0.1, 0.9])             # 門邊的衣櫃只露出一條
+    assert not pm.edge_cut([0.74, 0.42, 0.99, 0.72])     # 書桌右側稍微出框，大半看得到
+    base = [_item("n", 0.2), _item("b", 0.5)]
+    now = [_item("n", 0.6), _item("b", 0.1)]
+    det = [{"id": "n", "image_box": [0.17, 0.78, 0.39, 1.0]}, {"id": "b", "image_box": [0.3, 0.3, 0.7, 0.8]}]
+    out, locked = pm.lock_cut_items(det, base, now)
+    assert locked == ["n"] and out[0]["x"] == 0.2 and out[1]["x"] == 0.1

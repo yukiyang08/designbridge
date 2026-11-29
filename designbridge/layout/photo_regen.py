@@ -203,8 +203,6 @@ def fit_pose(vm: np.ndarray, color: np.ndarray, mask: np.ndarray, photo: np.ndar
                 sc = score(bx + dx, bz + dz, yaw)
                 if sc > best[0]:
                     best = (sc, bx + dx, bz + dz, yaw)
-    if best[0] < 0.3:
-        raise RegenError(f"3D 模型對不上照片（IoU {best[0]:.2f}）")
     _, bx, bz, byaw = best
 
     # 輪廓對前後顛倒的擺法一樣吻合（床頭朝外或朝裡），用看得到的表面顏色決定
@@ -233,6 +231,42 @@ def render_placeholder(vm: np.ndarray, color: np.ndarray, pose: tuple[float, flo
     out = base.copy()
     out[mask] = filled[mask]
     return out, mask
+
+
+MIN_FIT_IOU = 0.4   # 3D 模型對齊照片輪廓的最低吻合度，不到就改用原圖剪貼當佔位
+LAZY_DIFF = 12.0    # 生成結果在家具範圍內跟佔位平均差不到這麼多（0–255），當作沒重畫
+
+
+def visible_fraction(vm: np.ndarray, pose: tuple[float, float, float], cam: PhotoCamera) -> float:
+    """模型擺到新位置後，有多少比例的點落在畫面內、鏡頭前面。"""
+    pts = place(vm[::11], *pose, cam.eye)
+    c, s = np.cos(cam.pitch), np.sin(cam.pitch)
+    zc = -pts[:, 1] * s + pts[:, 2] * c
+    uv, _ = cam.project(pts)
+    ok = (zc > 0.3) & (uv[:, 0] >= 0) & (uv[:, 0] < cam.w) & (uv[:, 1] >= 0) & (uv[:, 1] < cam.h)
+    return float(ok.mean())
+
+
+def box_visible_fraction(box: tuple[float, float, float, float], size: tuple[int, int]) -> float:
+    x0, y0, x1, y1 = box
+    area = max((x1 - x0) * (y1 - y0), 1e-6)
+    iw = max(0.0, min(x1, size[0]) - max(x0, 0.0))
+    ih = max(0.0, min(y1, size[1]) - max(y0, 0.0))
+    return iw * ih / area
+
+
+def paste_cutout(photo: np.ndarray, mask: np.ndarray, src_box, dst_box, base: np.ndarray):
+    """原圖這件家具（mask 範圍）縮放貼到 dst_box，回傳 (合成圖, 貼上的遮罩)。"""
+    x0, y0, x1, y1 = (int(round(v)) for v in src_box)
+    rgba = np.dstack([photo, (mask * 255).astype(np.uint8)])[y0:y1, x0:x1]
+    nx0, ny0, nx1, ny1 = dst_box
+    w, h = max(1, int(round(nx1 - nx0))), max(1, int(round(ny1 - ny0)))
+    piece = Image.fromarray(rgba, "RGBA").resize((w, h), Image.LANCZOS)
+    canvas = Image.fromarray(base).convert("RGBA")
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    layer.paste(piece, (int(round(nx0)), int(round(ny0))), piece)
+    out = Image.alpha_composite(canvas, layer).convert("RGB")
+    return np.asarray(out), np.asarray(layer.getchannel("A")) > 127
 
 
 # ── 合成工具 ─────────────────────────────────────────────────────────────────
@@ -366,29 +400,54 @@ def regen_layout(
     cached = json.loads(pose_file.read_text()) if pose_file.is_file() else {}
     todo = [pid for pid in assets if pid not in cached]
     if todo:
-        free = {pid: fit_pose(*assets[pid][:1], assets[pid][1], assets[pid][2], photo, cam) for pid in todo}
-        anchor = max(free, key=lambda k: free[k][3])
-        room_yaw = free[anchor][2] % (np.pi / 2)
+        free = {}
         for pid in todo:
-            cached[pid] = list(free[pid] if pid == anchor else
-                               fit_pose(assets[pid][0], assets[pid][1], assets[pid][2], photo, cam, room_yaw))
+            try:
+                free[pid] = fit_pose(assets[pid][0], assets[pid][1], assets[pid][2], photo, cam)
+            except Exception as e:  # noqa: BLE001
+                print(f"[photo_regen] {pid} 3D 對齊失敗：{e}")
+        if free:
+            anchor = max(free, key=lambda k: free[k][3])
+            room_yaw = free[anchor][2] % (np.pi / 2)
+            for pid in free:
+                if pid != anchor:
+                    free[pid] = fit_pose(assets[pid][0], assets[pid][1], assets[pid][2], photo, cam, room_yaw)
+        for pid in todo:
+            cached[pid] = list(free[pid]) if pid in free else [0.0, 0.0, 0.0, 0.0]
         pose_file.write_text(json.dumps(cached))
     poses = cached
 
     # 3–4. 逐件畫佔位圖、生成、鎖回，遠的先畫
     generated = 0
+    out_of_view: list[str] = []
+    gx, gy = size[0] / geom.image_size[0], size[1] / geom.image_size[1]
     for old, new in sorted(changed, key=lambda c: _front(c[1])):
         pid = str(old.get("id"))
         if pid not in assets:
             continue
         vm, color, m = assets[pid]
-        x, z, yaw = poses[pid][:3]
+        x, z, yaw, fit_iou = (list(poses[pid]) + [0.0])[:4]
         dx = (float(new.get("x", 0)) + float(new.get("w", 0)) / 2 - float(old.get("x", 0)) - float(old.get("w", 0)) / 2) * room[0]
         dy = (_front(new) - float(new.get("h", 0)) / 2 - _front(old) + float(old.get("h", 0)) / 2) * room[1]
         dyaw = np.radians(float(new.get("rotation") or 0) - float(old.get("rotation") or 0))
-        holder, hmask = render_placeholder(vm, color, (x + dx, z - dy, yaw + dyaw), cam, current)
-        if not hmask.any():
+        if fit_iou >= MIN_FIT_IOU:
+            pose = (x + dx, z - dy, yaw + dyaw)
+            visible = visible_fraction(vm, pose, cam)
+            holder, hmask = render_placeholder(vm, color, pose, cam, current) if visible >= 0.2 else (current, None)
+        else:
+            # 3D 對不上（形狀特殊、被別的家具擋住大半）：改用原圖剪下的這件依地板透視貼過去當佔位，方向不變
+            from designbridge.layout.photo_move import moved_box
+            ys, xs = np.nonzero(m)
+            px = (float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1))
+            nb, _ = moved_box(geom, old, new, px, (gx, gy), room, hfov_deg)
+            visible = box_visible_fraction(nb, size)
+            holder, hmask = paste_cutout(photo, m, px, nb, current) if visible >= 0.2 else (current, None)
+        if hmask is None or not hmask.any():
+            out_of_view.append(pid)   # 搬到鏡頭拍不到的地方，畫面裡本來就看不到
             continue
+        # 3D 掃描的貼圖有雜訊（條紋變成波紋、木頭像藤編），AI 常照抄；佔位只要形狀，先糊掉細節
+        soft = np.asarray(Image.fromarray(holder).filter(ImageFilter.GaussianBlur(4)))
+        holder = np.where(hmask[..., None], soft, holder)
         holder_path = out_dir / f"{tag}_{pid}_holder.png"
         Image.fromarray(holder).save(holder_path)
         ref_path = cutout(photo, m, out_dir / f"{tag}_{pid}_ref.png")
@@ -396,8 +455,9 @@ def regen_layout(
         ext = vm.max(0) - vm.min(0)
         label = _label(new.get("type"))
         prompt = (
-            f"Image 1 is a room photo with a rough placeholder of a {label} that shows exactly where it stands, "
-            f"how big it is and which way it faces. Image 2 is a cutout photo of the real {label}. Replace the "
+            f"Image 1 is a room photo with a blurry, low-quality placeholder of a {label} that only shows where it "
+            f"stands, how big it is and which way it faces; do not keep any of its texture. Image 2 is a cutout "
+            f"photo of the real {label}. Fully repaint and replace the "
             f"placeholder in image 1 with the real {label} from image 2 at exactly the placeholder's position, size "
             f"and direction (about {min(ext[0], ext[2]):.1f} m by {max(ext[0], ext[2]):.1f} m, {ext[1]:.1f} m tall "
             f"at its highest point; do not make any part taller than the placeholder). Copy its exact design, "
@@ -406,8 +466,10 @@ def regen_layout(
         )
         cands = qwen_edit(prompt, [str(holder_path), str(ref_path)], out_dir, f"{tag}_{pid}_gen", candidates)
 
-        # 挑輪廓跟佔位最吻合的（床頭畫高、多畫枕頭的會被扣分）
+        # 挑輪廓跟佔位最吻合的（床頭畫高、多畫枕頭的會被扣分）；但幾乎沒重畫、照抄佔位的那張輪廓也最吻合，
+        # 所以另外比「家具範圍內跟佔位差多少」，差太少的扣分
         hy, hx = np.nonzero(hmask)
+        held = holder.astype(np.int16)
         pad = 0.15 * max(hx.max() - hx.min(), hy.max() - hy.min())
         box = (int(max(0, hx.min() - pad)), int(max(0, hy.min() - pad)),
                int(min(size[0] - 1, hx.max() + pad)), int(min(size[1] - 1, hy.max() + pad)))
@@ -418,17 +480,30 @@ def regen_layout(
             gm = segment(str(resized), box)
             gm = gm if gm is not None and gm.shape == hmask.shape and gm.any() else hmask
             sc = _iou(gm, hmask)
+            changed_px = float(np.abs(_load(resized, size).astype(np.int16) - held)[hmask].mean())
+            if changed_px < LAZY_DIFF:
+                sc -= 0.5
             if best is None or sc > best[0]:
-                best = (sc, resized, gm)
-        _, gen_path, gen_mask = best
+                best = (sc, resized, gm, changed_px < LAZY_DIFF)
+        _, gen_path, gen_mask, lazy = best
 
-        # 鎖回：家具輪廓（生成的與佔位的取聯集）往外一圈，接縫才不會切到家具；比它近的沒動家具蓋回原像素
         protect = np.zeros_like(hmask)
         for sid, sm in still_masks.items():
             if _front(still[sid]) > _front(new):
                 protect |= sm
-        region = _dilate(gen_mask | hmask, 22) & ~protect
-        current = lock_back(current, _load(gen_path, size), region)
+        if lazy and abs(dyaw) < 1e-3:
+            # 幾張都沒重畫（家具大半在畫面外時常見）：沒轉向就直接貼原圖像素，至少是清楚的原家具
+            from designbridge.layout.photo_move import moved_box
+            ys, xs = np.nonzero(m)
+            px = (float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1))
+            nb, _ = moved_box(geom, old, new, px, (gx, gy), room, hfov_deg)
+            pasted, pmask = paste_cutout(photo, m, px, nb, current)
+            current = np.where((pmask & ~protect)[..., None], pasted, current)
+            print(f"[photo_regen] {pid} 生成結果沒重畫，改貼原圖")
+        else:
+            # 鎖回：家具輪廓（生成的與佔位的取聯集）往外一圈，接縫才不會切到家具；比它近的沒動家具蓋回原像素
+            region = _dilate(gen_mask | hmask, 22) & ~protect
+            current = lock_back(current, _load(gen_path, size), region)
         generated += 1
 
     # 沒動的家具再蓋一次原像素（羽化邊緣可能帶到）
@@ -450,4 +525,4 @@ def regen_layout(
             if added_inpaint(path, mask, f"a {_label(p.get('type'))} standing on the floor, matching the room, photorealistic", dst):
                 path = str(dst)
 
-    return {"image_path": path, **counts, "pasted": generated}
+    return {"image_path": path, **counts, "pasted": generated, "out_of_view": out_of_view}

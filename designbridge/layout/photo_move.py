@@ -46,6 +46,32 @@ def diff_layout(baseline: list[dict], placements: list[dict], tol: float = 0.01,
     return moved, turned, removed, added
 
 
+def edge_cut(box: list[float] | None, margin: float = 0.02) -> bool:
+    """家具只拍到一部分，不能搬：底緣被切掉（看不到碰地的位置），或貼著左右邊緣只露出窄窄一條。
+    書桌這種右側稍微超出畫面、大半看得到的不算。"""
+    if not box:
+        return True
+    x0, _, x1, y1 = (float(v) for v in box)
+    return y1 >= 1 - margin or ((x0 <= margin or x1 >= 1 - margin) and x1 - x0 < 0.15)
+
+
+def lock_cut_items(detected: list[dict], baseline: list[dict], placements: list[dict]) -> tuple[list[dict], list[str]]:
+    """被畫面切到的家具維持原位（刪除仍照做），回傳 (調整後的佈局, 被留在原位的 id)。"""
+    cut = {str(p.get("id")) for p in detected if edge_cut(p.get("image_box"))}
+    base = {str(p.get("id")): p for p in baseline}
+    out, locked = [], []
+    for p in placements:
+        pid = str(p.get("id"))
+        if pid in cut and pid in base and any(
+            abs(float(p.get(k) or 0) - float(base[pid].get(k) or 0)) > 1e-3 for k in (*_KEYS, "rotation")
+        ):
+            out.append(base[pid])
+            locked.append(pid)
+        else:
+            out.append(p)
+    return out, locked
+
+
 def anchor_to_photo(placements: list[dict], geom: Any, *, bottom_margin: float = 0.03) -> list[dict]:
     """把 Gemini 估的俯視位置改成用照片地板幾何量：照片框底緣（家具碰地那條邊）反投影回地板。
 

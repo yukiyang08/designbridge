@@ -14,6 +14,9 @@ import { settlePlacements } from '@/utils/roomGeometry'
 /* ══ 照片入口：偵測家具 → 編輯／自動重排 ════════════════════
    sceneGraph 帶 source:'photo'，後端據此把改過的佈局疊回照片深度（見 projected_depth.reproject_scene_graph）。 */
 
+// 照片框貼著畫面左右或下緣：只拍到一部分，跟後端 photo_move.edge_cut 同一個判斷
+const isEdgeCut = (box) => !box || box[3] >= 0.98 || ((box[0] <= 0.02 || box[2] >= 0.98) && box[2] - box[0] < 0.15)
+
 const toEditable = (list) => (list || []).map((p, i) => ({
   id: p.id || `item_${i}`, type: p.type, x: p.x, y: p.y, w: p.w, h: p.h, rotation: p.rotation || 0,
 }))
@@ -92,7 +95,10 @@ export async function autoRelayoutPhoto() {
       if (i >= 0) matched.push({ ...p, id: pool.splice(i, 1)[0].id })
     }
     if (!matched.length) throw new Error('排出的家具對不上照片裡的家具')
-    editPlacements.value = [...matched, ...pool]
+    // 被照片邊緣切到的家具（只拍到一部分）搬不動，留在原位
+    const base = Object.fromEntries((det.baseline || []).map(p => [p.id, p]))
+    const cut = new Set((det.furniture_placements || []).filter(p => isEdgeCut(p.image_box)).map(p => p.id))
+    editPlacements.value = [...matched, ...pool].map(p => (cut.has(p.id) && base[p.id] ? base[p.id] : p))
   } catch (e) {
     photoLayoutError.value = `自動重排失敗：${e.message}`
   } finally {
@@ -208,7 +214,14 @@ export function renderPhotoLayout() {
       room_d: roomD.value,
     })
     if (!res.ok) throw new Error(await errorDetail(res))
-    pushVersion(await res.json(), '新的動線', false)
+    const data = await res.json()
+    pushVersion(data, '新的動線', false)
+    // 搬到鏡頭拍不到的地方、或被照片邊緣切到而沒搬的家具，畫面上看不出來，要講清楚
+    const name = (id) => furnitureLabel((det.furniture_placements || []).find(p => p.id === id)?.type || '') || id
+    const notes = []
+    if (data.out_of_view?.length) notes.push(`${data.out_of_view.map(name).join('、')}搬到了這張照片拍不到的位置`)
+    if (data.locked?.length) notes.push(`${data.locked.map(name).join('、')}只拍到一部分，留在原位`)
+    if (notes.length) photoLayoutError.value = `提醒：${notes.join('；')}。`
   })
 }
 
