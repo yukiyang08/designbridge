@@ -98,7 +98,24 @@ export async function autoRelayoutPhoto() {
     // 被照片邊緣切到的家具（只拍到一部分）搬不動，留在原位
     const base = Object.fromEntries((det.baseline || []).map(p => [p.id, p]))
     const cut = new Set((det.furniture_placements || []).filter(p => isEdgeCut(p.image_box)).map(p => p.id))
-    editPlacements.value = [...matched, ...pool].map(p => (cut.has(p.id) && base[p.id] ? base[p.id] : p))
+    let arranged = [...matched, ...pool].map(p => (cut.has(p.id) && base[p.id] ? base[p.id] : p))
+    // layout agent 不知道鏡頭拍得到哪裡：排到照片外的家具往原位拉回，停在看得到的地方（只做換算，不花錢）
+    try {
+      const fit = await jsonFetch('/api/photo-fit-view', {
+        photo_path: spacePhotoPath.value, image_path: spacePhotoPath.value,
+        detected: det.furniture_placements, baseline: det.baseline, placements: arranged,
+        room_w: roomW.value, room_d: roomD.value,
+      })
+      if (fit.ok) {
+        const data = await fit.json()
+        arranged = data.placements
+        if (data.pulled?.length) {
+          const name = (id) => furnitureLabel((det.furniture_placements || []).find(p => p.id === id)?.type || '') || id
+          photoLayoutError.value = `提醒：${data.pulled.map(name).join('、')}原本排到照片拍不到的地方，已往原位拉回到看得到的位置。`
+        }
+      }
+    } catch { /* 拉回失敗不影響重排結果 */ }
+    editPlacements.value = arranged
   } catch (e) {
     photoLayoutError.value = `自動重排失敗：${e.message}`
   } finally {

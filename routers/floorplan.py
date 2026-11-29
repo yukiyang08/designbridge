@@ -500,6 +500,38 @@ def photo_layout(request: PhotoLayoutRequest, user_id: str = Depends(get_user_id
     }
 
 
+@router.post("/api/photo-fit-view")
+def photo_fit_view(request: PhotoMoveRequest, user_id: str = Depends(get_user_id)):
+    """自動重排後呼叫：搬到照片拍不到位置的家具往原位拉回，停在看得到的地方。不花錢，只做幾何換算。"""
+    from PIL import Image
+
+    from designbridge.core.config import Config
+    from designbridge.core.nodes import visual_preprocessing_local
+    from designbridge.layout.photo_geometry import resolve_floor_geometry
+    from designbridge.layout.photo_move import fit_into_view
+
+    _require_artifact_file(request.photo_path, 404, user_id)
+    if not (request.room_w and request.room_d):
+        return {"placements": request.placements, "pulled": []}
+    vf = visual_preprocessing_local(
+        {"user_input": {"initial_image": request.photo_path}, "task_id": "fit_view"}
+    ).get("vision_features") or {}
+    geom = None
+    if all(vf.get(k) for k in ("depth", "segmentation", "segmentation_meta")):
+        geom = resolve_floor_geometry(
+            vf["depth"], vf["segmentation"], vf["segmentation_meta"], eye_height=Config.LAYOUT_CAMERA_EYE_HEIGHT,
+        )
+    if geom is None:
+        return {"placements": request.placements, "pulled": []}
+    with Image.open(request.photo_path) as im:
+        size = im.size
+    placements, pulled = fit_into_view(
+        geom, request.detected, request.baseline, request.placements,
+        (request.room_w, request.room_d), size, Config.PHOTO_MOVE_HFOV,
+    )
+    return {"placements": placements, "pulled": pulled}
+
+
 def photo_move_inpaint(vf: dict, geom, task_id: str):
     """照片搬家具的 inpaint：補洞先 LaMa（不會畫出新家具），再以空房深度低強度重畫補回紋理；新加家具用 FLUX Fill。"""
     from designbridge.core.config import Config

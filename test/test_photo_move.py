@@ -235,3 +235,23 @@ def test_edge_cut_locks_only_partly_visible_furniture():
     det = [{"id": "n", "image_box": [0.17, 0.78, 0.39, 1.0]}, {"id": "b", "image_box": [0.3, 0.3, 0.7, 0.8]}]
     out, locked = pm.lock_cut_items(det, base, now)
     assert locked == ["n"] and out[0]["x"] == 0.2 and out[1]["x"] == 0.1
+
+
+class _Pin:
+    """眼高 1.5 m、消失線 v=10 的針孔地板（100×80，跟照片同解析度）。"""
+    image_size = (100, 80)
+    eye_height = 1.5
+
+    def horizon_v(self, u):
+        return np.full(np.shape(u), 10.0)
+
+
+def test_fit_into_view_pulls_out_of_frame_item_back():
+    det = [{"id": "a", "image_box": [0.4, 0.5, 0.6, 0.8]}]
+    base = [_item("a", 0.4, y=0.4)]
+    far_right = [_item("a", 0.95, y=0.4)]        # 房寬 4 m：右移 2.2 m，會跑出畫面
+    out, pulled = pm.fit_into_view(_Pin(), det, base, far_right, (4.0, 4.0), (100, 80))
+    assert pulled == ["a"] and 0.4 < out[0]["x"] < 0.95
+    near = [_item("a", 0.45, y=0.4)]
+    out, pulled = pm.fit_into_view(_Pin(), det, base, near, (4.0, 4.0), (100, 80))
+    assert pulled == [] and out[0]["x"] == 0.45

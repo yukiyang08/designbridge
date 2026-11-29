@@ -72,6 +72,52 @@ def lock_cut_items(detected: list[dict], baseline: list[dict], placements: list[
     return out, locked
 
 
+def _visible(box: tuple[float, float, float, float], size: tuple[int, int]) -> float:
+    x0, y0, x1, y1 = box
+    area = max((x1 - x0) * (y1 - y0), 1e-6)
+    iw = max(0.0, min(x1, size[0]) - max(x0, 0.0))
+    ih = max(0.0, min(y1, size[1]) - max(y0, 0.0))
+    return iw * ih / area
+
+
+def fit_into_view(geom: Any, detected: list[dict], baseline: list[dict], placements: list[dict],
+                  room: tuple[float, float], size: tuple[int, int], hfov_deg: float = 70.0,
+                  min_visible: float = 0.7) -> tuple[list[dict], list[str]]:
+    """自動重排後，搬到照片拍不到的家具沿「原位 → 新位置」拉回，停在還看得到大半的地方。
+
+    換算跟生成時同一套（moved_box：從照片上的碰地點依公尺位移），所以這裡判定看得到，生成時就畫得出來。
+    回傳 (調整後的佈局, 被拉回的 id)。
+    """
+    boxes = {str(p.get("id")): p.get("image_box") for p in detected if p.get("image_box")}
+    base = {str(p.get("id")): p for p in baseline}
+    scale = (size[0] / geom.image_size[0], size[1] / geom.image_size[1])
+    out, pulled = [], []
+    for p in placements:
+        pid = str(p.get("id"))
+        old, box = base.get(pid), boxes.get(pid)
+        if not old or not box or edge_cut(box):
+            out.append(p)
+            continue
+        px = _box_px(box, size)
+
+        def vis(t: float) -> float:
+            q = {**p, "x": float(old["x"]) + t * (float(p["x"]) - float(old["x"])),
+                 "y": float(old["y"]) + t * (float(p["y"]) - float(old["y"]))}
+            return _visible(moved_box(geom, old, q, px, scale, room, hfov_deg)[0], size)
+
+        if vis(1.0) >= min_visible:
+            out.append(p)
+            continue
+        lo, hi = 0.0, 1.0
+        for _ in range(12):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if vis(mid) >= min_visible else (lo, mid)
+        out.append({**p, "x": round(float(old["x"]) + lo * (float(p["x"]) - float(old["x"])), 4),
+                    "y": round(float(old["y"]) + lo * (float(p["y"]) - float(old["y"])), 4)})
+        pulled.append(pid)
+    return out, pulled
+
+
 def anchor_to_photo(placements: list[dict], geom: Any, *, bottom_margin: float = 0.03) -> list[dict]:
     """把 Gemini 估的俯視位置改成用照片地板幾何量：照片框底緣（家具碰地那條邊）反投影回地板。
 
