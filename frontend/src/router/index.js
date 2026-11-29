@@ -29,6 +29,8 @@ const router = createRouter({
 
     // 我的設計：登入者每次生成的設計（即歷史紀錄）
     { path: '/designs',   name: 'designs',   component: MyDesignsView },
+    // 詳情跟列表同一個元件：切換時實例沿用，不用重抓資料
+    { path: '/designs/:id', name: 'design', component: MyDesignsView },
     { path: '/furniture', name: 'furniture', component: FurnitureView },
     { path: '/cart',      name: 'cart',      component: CartView },
     // 分享：唯讀頁不用登入；邀請連結要先登入才能加入共編
@@ -44,7 +46,7 @@ const router = createRouter({
 router.beforeEach(to => (to.name === 'studio' && !hasDraft() ? { name: 'start' } : true))
 
 // 需要登入的頁面：未登入就導去 Google 登入，登入後回到原頁（會整頁重載，所以守在 /start 而非 /studio）
-const AUTH_PAGES = ['start', 'account', 'designs', 'cart', 'invite', 'admin']
+const AUTH_PAGES = ['start', 'account', 'designs', 'design', 'cart', 'invite', 'admin']
 router.beforeEach(async to => {
   if (!AUTH_PAGES.includes(to.name)) return true
   // 本機沒設定 Supabase 時不擋，否則會被導去一個無法完成的登入
