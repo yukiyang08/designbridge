@@ -7,16 +7,23 @@
 import { ref, computed, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import FurnitureMover from '@/components/FurnitureMover.vue'
+import LayoutEditor from '@/components/LayoutEditor.vue'
 import RefineCanvas from '@/components/RefineCanvas.vue'
 import QuotationPanel from '@/components/QuotationPanel.vue'
+import FengshuiMiniPlan from '@/components/FengshuiMiniPlan.vue'
 import { useDesignFlow } from '@/composables/useDesignFlow'
 import { adoptPhotoMove } from '@/composables/design-flow/photoLayout'
+import { fengshuiRulesFor, failingOf, describeMove } from '@/composables/design-flow/fengshui'
+import { jsonFetch } from '@/config/api'
+import { furnitureLabel } from '@/config/furniture'
 
 const {
   spacePhoto, spacePhotoPath, photoDetection, photoLayoutError, photoBusy, photoLayoutLoading,
   photoVersions, photoCurrent, photoStylePrompt, photoQuoting, currentVersion, editableFurniture, styleVersionIndex,
   styleOptions, styleDemoImages,
+  editPlacements, roomW, roomD, roomTypeForPlan, fengshuiEnabled,
   uploadPhoto, restylePhoto, refinePhoto, quotePhoto, confirmDiscard,
+  autoRelayoutPhoto, resetPhotoLayout, renderPhotoLayout,
 } = useDesignFlow()
 
 const TOOLS = [
@@ -45,6 +52,98 @@ const styleThumb = (id) => photoVersions.value[styleVersionIndex(id)]?.url || st
 // ── 調整家具位置：跟結果頁同一套（FurnitureMover），在目前這一版的圖上直接拖家具 ──
 // 不帶照片的 scene_graph：後端照「沒有排版相機」的圖處理，家具從圖本身切
 const movePlan = computed(() => (currentVersion.value ? { generated_image_path: currentVersion.value.path } : null))
+
+// ── AI 優化佈局：先健檢現況 → AI 重排（分數前後、搬了什麼、解決什麼）→ 在照片上搬過去並前後對照 ──
+const moveMode = ref('drag')   // drag = 圖上拖曳 | ai = AI 優化佈局
+const aiView = ref('photo')    // photo = 照片標出問題 | edit = 俯視圖微調 | compare = 生成後前後對照
+const aiOpen = computed(() => tool.value === 'layout' && moveMode.value === 'ai')
+const posKey = (list) => JSON.stringify((list || []).map(p => [p.id, p.x, p.y, p.w, p.h, p.rotation || 0]))
+const layoutChanged = computed(() => posKey(editPlacements.value) !== posKey(photoDetection.value?.baseline))
+function onPlacements(next) { editPlacements.value = next }
+
+// 健檢跟平面圖步驟同一支 API，門窗用照片偵測到的
+const before = ref(null)   // 照片原本擺法
+const after = ref(null)    // 目前的建議擺法（有改動才有）
+async function audit(placements) {
+  const det = photoDetection.value
+  const res = await jsonFetch('/api/fengshui/audit', {
+    placements, room_w: roomW.value, room_d: roomD.value, room_type: roomTypeForPlan.value,
+    doors: det.doors, windows: det.windows,
+    rules: fengshuiEnabled.value ? fengshuiRulesFor(roomTypeForPlan.value) : undefined,
+  })
+  if (!res.ok) throw new Error(`${res.status}`)
+  return res.json()
+}
+watch(photoDetection, () => { before.value = null; after.value = null; aiView.value = 'photo'; compare.value = null })
+watch(aiOpen, async (open) => {
+  if (!open || before.value || !photoDetection.value) return
+  try { before.value = await audit(photoDetection.value.baseline) } catch { /* 健檢失敗不擋重排 */ }
+}, { immediate: true })
+let auditTimer = null
+let auditSeq = 0
+watch([editPlacements, aiOpen], () => {
+  clearTimeout(auditTimer)
+  const seq = ++auditSeq
+  if (!aiOpen.value || !layoutChanged.value) { after.value = null; return }
+  auditTimer = setTimeout(async () => {
+    const r = await audit(editPlacements.value).catch(() => null)
+    if (seq === auditSeq) after.value = r
+  }, 400)
+})
+
+const baseById = computed(() => Object.fromEntries((photoDetection.value?.baseline || []).map(p => [p.id, p])))
+const nameOf = (id) => (id === 'door' ? '門' : furnitureLabel(baseById.value[id]?.type || editPlacements.value.find(p => p.id === id)?.type || id))
+const names = (ids) => [...new Set(ids.map(nameOf))].join('、')
+const issuesBefore = computed(() => failingOf(before.value))
+const issuesAfter = computed(() => failingOf(after.value))
+const scores = computed(() => [
+  ['風水', before.value?.fengshui?.score, after.value?.fengshui?.score],
+  ['動線', before.value?.circulation?.score, after.value?.circulation?.score],
+].filter(([, b]) => b != null))
+const tone = (s) => (s == null ? '' : s >= 85 ? 'good' : s >= 60 ? 'mid' : 'bad')
+
+// 每件被搬的家具：怎麼搬、因此解決了哪些問題
+const changes = computed(() => {
+  if (!layoutChanged.value) return []
+  const stillBad = new Set(issuesAfter.value.map(f => f.key))
+  return editPlacements.value.flatMap(p => {
+    const b = baseById.value[p.id]
+    if (!b || posKey([b]) === posKey([p])) return []
+    const fixed = issuesBefore.value.filter(f => f.offenders.includes(p.id) && !stillBad.has(f.key)).map(f => f.label)
+    return [{ id: p.id, ...describeMove(b, p, ['裡', '鏡頭方向']), fixed }]
+  })
+})
+const movedIds = computed(() => changes.value.map(c => c.id))
+const removed = computed(() => (layoutChanged.value
+  ? Object.keys(baseById.value).filter(id => !editPlacements.value.some(p => p.id === id)) : []))
+const miniPlan = computed(() => photoDetection.value && {
+  room_w: roomW.value, room_d: roomD.value, placements: editPlacements.value,
+  doors: photoDetection.value.doors, windows: photoDetection.value.windows,
+})
+
+// 照片上的框：紅 = 有問題、綠虛線 = 會被搬動（框的是原位置）
+const photoBoxes = computed(() => {
+  const bad = new Set(issuesBefore.value.flatMap(f => f.offenders))
+  const moved = new Set(movedIds.value)
+  return (photoDetection.value?.furniture_placements || [])
+    .map((p, i) => ({ id: p.id || `item_${i}`, box: p.image_box, label: furnitureLabel(p.type) }))
+    .filter(b => Array.isArray(b.box) && (bad.has(b.id) || moved.has(b.id)))
+    .map(b => ({ ...b, bad: bad.has(b.id), moved: moved.has(b.id) }))
+})
+const boxStyle = ([x0, y0, x1, y1]) => ({
+  left: `${x0 * 100}%`, top: `${y0 * 100}%`, width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`,
+})
+
+const compare = ref(null)   // { before, after } 生成前後的圖
+const split = ref(50)
+async function applyLayout() {
+  const base = currentVersion.value?.aligned ? currentVersion.value : photoVersions.value[0]
+  await renderPhotoLayout()
+  if (photoLayoutError.value) return
+  compare.value = { before: base.url, after: currentVersion.value.url }
+  split.value = 50
+  aiView.value = 'compare'
+}
 
 // ── 置換或刪除家具（圖上編輯）──
 const canvasRef = ref(null)
@@ -123,9 +222,39 @@ function savePhotoQuote(q) {
     <div class="ps-work">
       <!-- 左：大圖 -->
       <section class="ps-main">
-        <div class="stage" :class="{ 'stage--canvas': tool === 'replace', 'stage--mover': tool === 'layout' }">
+        <div
+          class="stage"
+          :class="{ 'stage--canvas': tool === 'replace', 'stage--mover': tool === 'layout' && moveMode === 'drag', 'stage--editor': aiOpen && aiView === 'edit' }"
+        >
+          <template v-if="aiOpen">
+            <LayoutEditor
+              v-if="aiView === 'edit'"
+              :placements="editPlacements"
+              v-model:room-w="roomW"
+              v-model:room-d="roomD"
+              :room-type="roomTypeForPlan"
+              :highlight="issuesAfter.flatMap(f => f.offenders)"
+              @update:placements="onPlacements"
+            />
+            <!-- 前後對照：新圖在下、原圖疊在上面只露出滑桿左邊 -->
+            <div v-else-if="aiView === 'compare' && compare" class="photo-wrap">
+              <img :src="compare.after" alt="新的家具位置" class="photo-img" />
+              <img :src="compare.before" alt="" class="cmp-before" :style="{ clipPath: `inset(0 ${100 - split}% 0 0)` }" />
+              <span class="cmp-line" :style="{ left: `${split}%` }" aria-hidden="true" />
+              <span class="cmp-tag" aria-hidden="true">原本</span>
+              <span class="cmp-tag cmp-tag--r" aria-hidden="true">新擺法</span>
+              <input v-model.number="split" type="range" min="0" max="100" class="cmp-range" aria-label="拖曳比較原本與新擺法" />
+            </div>
+            <div v-else class="photo-wrap">
+              <img :src="photoVersions[0].url" alt="原照片" class="photo-img" />
+              <span
+                v-for="b in photoBoxes" :key="b.id" class="pbox"
+                :class="{ bad: b.bad, moved: b.moved }" :style="boxStyle(b.box)"
+              ><em>{{ b.label }}</em></span>
+            </div>
+          </template>
           <FurnitureMover
-            v-if="tool === 'layout' && movePlan"
+            v-else-if="tool === 'layout' && movePlan"
             :key="currentVersion.path"
             :image-url="currentVersion.url"
             :plan="movePlan"
@@ -199,9 +328,105 @@ function savePhotoQuote(q) {
 
         <!-- 調整家具位置 -->
         <template v-else-if="tool === 'layout'">
-          <h3 class="side-title"><Icon icon="mdi:cursor-move" aria-hidden="true" /> 移動家具</h3>
-          <p class="side-note">在圖上直接拖曳家具到新位置，可以一次搬好幾件，按「套用」後 AI 會補上原位置並融合光影。</p>
-          <p class="side-note">第一次會先辨識圖上的家具，約需 40 秒。每次套用都會多一個版本，可以從下方版本列切回去比較。</p>
+          <div class="seg mode-seg" role="group" aria-label="調整方式">
+            <button type="button" :class="{ active: moveMode === 'drag' }" :aria-pressed="moveMode === 'drag'" @click="moveMode = 'drag'">
+              <Icon icon="mdi:cursor-move" aria-hidden="true" /> 拖曳搬動
+            </button>
+            <button type="button" :class="{ active: moveMode === 'ai' }" :aria-pressed="moveMode === 'ai'" @click="moveMode = 'ai'">
+              <Icon icon="mdi:auto-fix" aria-hidden="true" /> AI 優化佈局
+            </button>
+          </div>
+
+          <template v-if="moveMode === 'drag'">
+            <p class="side-note">在圖上直接拖曳家具到新位置，可以一次搬好幾件，按「套用」後 AI 會補上原位置並融合光影。</p>
+            <p class="side-note">第一次會先辨識圖上的家具，約需 40 秒。每次套用都會多一個版本，可以從下方版本列切回去比較。</p>
+          </template>
+
+          <template v-else>
+            <!-- 1. 先診斷 -->
+            <section class="ai-step">
+              <h3 class="step-title"><span class="step-no">1</span>現在的擺法</h3>
+              <p v-if="!before" class="side-note">健檢中…</p>
+              <template v-else>
+                <div v-if="scores.length" class="scores">
+                  <span v-for="[k, b] in scores" :key="k" class="score" :class="tone(b)"><b>{{ b }}</b>{{ k }}</span>
+                </div>
+                <ul v-if="issuesBefore.length" class="issues">
+                  <li v-for="f in issuesBefore" :key="f.key">
+                    <Icon icon="mdi:alert-circle-outline" aria-hidden="true" />{{ f.label }}<small>{{ names(f.offenders) }}</small>
+                  </li>
+                </ul>
+                <p v-else class="ok-note"><Icon icon="mdi:check-circle-outline" aria-hidden="true" />沒有發現風水或動線問題</p>
+              </template>
+            </section>
+
+            <!-- 2. AI 建議 -->
+            <section class="ai-step">
+              <h3 class="step-title"><span class="step-no">2</span>AI 建議的擺法</h3>
+              <template v-if="!layoutChanged">
+                <p class="side-note">AI 會依門窗、動線與風水，重新擺放同一組家具。</p>
+                <button type="button" class="db-btn db-btn--ghost" :disabled="busy" @click="autoRelayoutPhoto">
+                  <Icon icon="mdi:auto-fix" aria-hidden="true" />AI 自動重排
+                </button>
+                <button type="button" class="re-link" @click="aiView = aiView === 'edit' ? 'photo' : 'edit'">
+                  {{ aiView === 'edit' ? '回到照片' : '或自己在俯視圖上擺' }}
+                </button>
+              </template>
+              <template v-else>
+                <div v-if="after && scores.length" class="scores">
+                  <span v-for="[k, b, a] in scores" :key="k" class="score" :class="tone(a)">
+                    <b><s>{{ b }}</s>→ {{ a }}</b>{{ k }}
+                  </span>
+                </div>
+                <FengshuiMiniPlan
+                  v-if="aiView !== 'edit'" :plan="miniPlan" :offenders="issuesAfter.flatMap(f => f.offenders)"
+                  :moved="movedIds" :ghosts="movedIds.map(id => baseById[id])" photo
+                />
+                <ul class="changes">
+                  <li v-for="c in changes" :key="c.id">
+                    <strong>{{ c.label }}</strong>{{ c.text }}
+                    <small v-if="c.fixed.length"><Icon icon="mdi:check" aria-hidden="true" />解決{{ c.fixed.join('、') }}</small>
+                  </li>
+                  <li v-if="removed.length" class="muted">沒排進去：{{ names(removed) }}</li>
+                </ul>
+                <ul v-if="issuesAfter.length" class="issues">
+                  <li v-for="f in issuesAfter" :key="f.key">
+                    <Icon icon="mdi:alert-circle-outline" aria-hidden="true" />還沒解決：{{ f.label }}<small>{{ names(f.offenders) }}</small>
+                  </li>
+                </ul>
+                <p v-if="aiView === 'edit'" class="side-note">俯視圖上方是遠處的牆、下方靠近鏡頭；點一下家具可以旋轉或刪除。</p>
+                <div class="side-actions">
+                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy" @click="autoRelayoutPhoto">
+                    <Icon icon="mdi:refresh" aria-hidden="true" />再排一次
+                  </button>
+                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" @click="aiView = aiView === 'edit' ? 'photo' : 'edit'">
+                    <Icon :icon="aiView === 'edit' ? 'mdi:image-outline' : 'mdi:pencil-ruler'" aria-hidden="true" />{{ aiView === 'edit' ? '看照片' : '自己微調' }}
+                  </button>
+                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy" title="回到照片原本的擺法" @click="resetPhotoLayout">
+                    <Icon icon="mdi:restore" aria-hidden="true" />還原
+                  </button>
+                </div>
+              </template>
+            </section>
+
+            <!-- 3. 在照片上搬過去 -->
+            <section class="ai-step">
+              <h3 class="step-title"><span class="step-no">3</span>在照片上搬過去</h3>
+              <template v-if="aiView === 'compare'">
+                <p class="side-note">拖曳圖上的分隔線，比較原本與新擺法。</p>
+                <div class="side-actions">
+                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" @click="aiView = 'photo'">回到建議</button>
+                  <button type="button" class="db-btn db-btn--sm" @click="tool = 'style'">接著換風格</button>
+                </div>
+              </template>
+              <template v-else>
+                <button type="button" class="db-btn" :disabled="busy || !layoutChanged" @click="applyLayout">
+                  <Icon icon="mdi:image-auto-adjust" aria-hidden="true" />依新位置生成
+                </button>
+                <p class="side-note">只把家具搬到新位置，房間其他部分不重畫，約 40 秒。</p>
+              </template>
+            </section>
+          </template>
         </template>
 
         <!-- 置換或刪除家具 -->
@@ -297,6 +522,12 @@ function savePhotoQuote(q) {
 /* 圖下方還有分頁列與移動工具列，要先扣掉，圖才不會把工具列擠出框外 */
 .stage--mover { align-items: stretch; overflow-y: auto; }
 .stage--mover :deep(.fm-img) { max-height: calc(var(--ps-h) - 160px); }
+/* AI 優化佈局：俯視編輯器撐滿整個框 */
+.stage--editor { align-items: stretch; padding: 0.6rem; background: #fff; border: 1px solid #ebe7e0; overflow: auto; }
+.stage--editor :deep(.editor) { flex: 1; min-height: 0; }
+.mode-seg { display: flex; }
+.mode-seg button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; padding: 0.55rem 0.5rem; }
+.side-actions .db-btn, .ps-side > .db-btn { gap: 0.35rem; }
 
 /* ── 右側控制欄 ── */
 .ps-side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; padding-right: 2px; }
@@ -307,7 +538,61 @@ function savePhotoQuote(q) {
 .side-note { margin: 0; font-size: 0.82rem; color: var(--db-text-soft); line-height: 1.6; }
 .side-actions { display: flex; gap: 0.5rem; }
 .side-actions .db-btn { flex: 1; min-width: 0; }
-.ref-photo { width: 100%; border-radius: 8px; }
+
+/* AI 優化佈局：照片標框＋前後對照 */
+.photo-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+.photo-img { display: block; max-width: 100%; max-height: calc(var(--ps-h) - 150px); }
+.pbox { position: absolute; border: 2px dashed var(--db-ok); border-radius: 4px; pointer-events: none; }
+.pbox.bad { border-style: solid; border-color: var(--db-danger); background: rgba(180, 68, 58, 0.12); }
+.pbox em {
+  position: absolute; top: 0; left: 0; padding: 0.15rem 0.4rem; border-bottom-right-radius: 4px;
+  background: var(--db-ok); color: #fff; font-style: normal; font-size: 0.72rem; line-height: 1.2; white-space: nowrap;
+}
+.pbox.bad em { background: var(--db-danger); }
+.cmp-before { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cmp-line {
+  position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-1px);
+  background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); pointer-events: none;
+}
+.cmp-line::after {
+  content: '⇆'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  background: #fff; color: var(--db-text); font-size: 1rem; line-height: 1; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+.cmp-tag {
+  position: absolute; top: 10px; left: 10px; padding: 0.25rem 0.6rem; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 0.75rem; line-height: 1.2; pointer-events: none;
+}
+.cmp-tag--r { left: auto; right: 10px; }
+.cmp-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.photo-wrap:has(.cmp-range:focus-visible) .cmp-line::after { outline: 2px solid var(--db-accent-ink); outline-offset: 2px; }
+
+.ai-step { display: flex; flex-direction: column; gap: 0.55rem; padding-bottom: 0.9rem; border-bottom: 1px solid var(--db-line); }
+.ai-step:last-child { border-bottom: none; }
+.step-title { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-family: var(--db-font-display); font-style: italic; font-weight: 500; font-size: 1.05rem; }
+.step-no {
+  display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--db-ink); color: #fff; font-family: var(--db-font-body); font-style: normal; font-size: 0.75rem;
+}
+.scores { display: flex; gap: 0.5rem; }
+.score {
+  flex: 1; display: flex; flex-direction: column; align-items: center; padding: 0.45rem 0.3rem;
+  border-radius: 8px; background: var(--db-chip-soft); color: var(--db-text-soft); font-size: 0.75rem;
+}
+.score b { font-family: var(--db-font-num, inherit); font-size: 1.45rem; line-height: 1.15; color: var(--db-text); }
+.score s { margin-right: 0.3rem; font-size: 0.9rem; color: var(--db-text-soft); }
+.score.good b { color: var(--db-ok); }
+.score.mid b { color: var(--db-accent-ink); }
+.score.bad b { color: var(--db-danger); }
+.issues, .changes { display: flex; flex-direction: column; gap: 0.35rem; margin: 0; padding: 0; list-style: none; font-size: 0.85rem; }
+.issues li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; color: var(--db-danger); }
+.issues small, .changes small { color: var(--db-text-soft); font-size: 0.78rem; }
+.changes li { line-height: 1.5; }
+.changes strong { margin-right: 0.4rem; color: var(--db-ok); }
+.changes small { display: flex; align-items: center; gap: 0.2rem; color: var(--db-ok); }
+.changes .muted { color: var(--db-text-soft); font-size: 0.8rem; }
+.ok-note { display: flex; align-items: center; gap: 0.3rem; margin: 0; color: var(--db-ok); font-size: 0.88rem; }
+.ai-step .db-btn { gap: 0.35rem; }
 
 /* 一鍵換風格卡片（同 StepResult，改成直排網格） */
 .swap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
