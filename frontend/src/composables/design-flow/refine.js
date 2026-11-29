@@ -61,6 +61,8 @@ export async function submitRefine() {
       output_aspect: outputAspect.value,
       mask_image_path,
       prior_timing_runs: result.value?.timing_runs || undefined,   // 串上前面流程的耗時
+      // 帶上這間的風格：微調結果會存成這間房的最新紀錄，沒有風格的話，重開後「套用到其他房間」會說還沒完成
+      plan: result.value?.style_params ? { style_params: result.value.style_params } : undefined,
       project_id: projectId.value,
       ...spaceInfo(),
     })
