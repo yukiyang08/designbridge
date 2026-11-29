@@ -131,3 +131,54 @@ def detect_doors(image_path: str, rooms: list[dict], mpp: float) -> list[dict[st
                     "swing": first if side < 0 else second,
                 })
     return doors
+
+
+# 門檻用圖的長邊比例，不用比例尺：比例尺常常是估的，錯了會把搜尋範圍放大到碰到隔壁房間
+_ICON_MIN = 0.012     # 短於長邊這比例的門窗符號碎片不算
+_ICON_REACH = 0.015   # 門窗畫在牆裡、房間多邊形在牆內側：往外找這麼遠內的房間；同一條線上斷開不到這距離的碎段接起來
+_ICON_SHARE = 0.3     # 貼著的面積不到最多那間的這比例，只是擦到邊，不算
+
+
+def detect_icon_openings(image_path: str, rooms: list[dict]) -> tuple[list[dict], list[dict]]:
+    """CubiCasa 符號通道預測的窗、門 → 各自的開口串列 (windows, doors)。
+    每筆 {rooms: [貼著的房間索引，貼得多的在前], cx, cy, width, orientation}，座標、寬度同 detect_doors。
+    模型不可用回兩個空串列。"""
+    from designbridge.layout.cubicasa_walls import predict_opening_masks
+
+    masks = predict_opening_masks(image_path)
+    if masks is None:
+        return [], []
+    H, W = masks[0].shape
+    reach = max(3, round(_ICON_REACH * max(H, W)))
+    min_len = _ICON_MIN * max(H, W)
+    room_masks = []
+    for r in rooms:
+        m = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(m).polygon([(x * W, y * H) for x, y in r["polygon"]], fill=1)
+        room_masks.append(np.array(m, bool))
+
+    out: tuple[list[dict], list[dict]] = ([], [])
+    for mask, found in zip(masks, out):
+        mask = ndi.binary_opening(mask, structure=np.ones((3, 3)))
+        # 窗框、門框中間常斷開，同一扇被拆成好幾段
+        mask = ndi.binary_closing(mask, structure=np.ones((1, reach))) | ndi.binary_closing(mask, structure=np.ones((reach, 1)))
+        lab, _ = ndi.label(mask)
+        for k, (ys, xs) in enumerate(ndi.find_objects(lab), 1):
+            horizontal = (xs.stop - xs.start) >= (ys.stop - ys.start)
+            length = (xs.stop - xs.start) if horizontal else (ys.stop - ys.start)
+            if length < min_len:
+                continue
+            y0, y1 = max(0, ys.start - reach), min(H, ys.stop + reach)
+            x0, x1 = max(0, xs.start - reach), min(W, xs.stop + reach)
+            near = ndi.binary_dilation(lab[y0:y1, x0:x1] == k, iterations=reach)
+            touch = [int((near & rm[y0:y1, x0:x1]).sum()) for rm in room_masks]
+            floor = max(length, _ICON_SHARE * max(touch, default=0))
+            hit = sorted((i for i, t in enumerate(touch) if t >= floor), key=lambda i: -touch[i])
+            if not hit:
+                continue
+            found.append({
+                "rooms": hit, "cx": (xs.start + xs.stop) / 2 / W, "cy": (ys.start + ys.stop) / 2 / H,
+                "width": length / (W if horizontal else H),
+                "orientation": "horizontal" if horizontal else "vertical",
+            })
+    return out
