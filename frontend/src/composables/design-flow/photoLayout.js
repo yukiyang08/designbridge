@@ -65,60 +65,41 @@ export function resetPhotoLayout() {
   if (photoDetection.value) editPlacements.value = photoDetection.value.baseline
 }
 
-// 同一組家具交給 layout agent 重排，門窗用照片偵測到的；家具只換位置，不增不減。
-// text 是使用者的動線需求，空的就讓 AI 自己規劃
+// 同一組家具交給排版 AI 重排（/api/photo-relayout），門窗用照片偵測到的；家具只換位置，不增不減。
+// 後端負責：照片邊緣切到的家具固定當障礙物、拉回鏡頭看得到的地方、解開重疊、避開門口範圍。
+// text 是使用者的動線需求，空的就讓 AI 自己依使用動線規劃
 export async function autoRelayoutPhoto(text = '') {
   const det = photoDetection.value
   if (!det || photoLayoutLoading.value) return
   photoLayoutLoading.value = true
   photoLayoutError.value = ''
   try {
-    const res = await jsonFetch('/api/generate-layout', {
-      room_type: roomTypeForPlan.value,
+    // 2D 刪掉的家具不再排進去
+    const keep = new Set(editPlacements.value.map(p => p.id))
+    const res = await jsonFetch('/api/photo-relayout', {
+      photo_path: spacePhotoPath.value,
+      detected: det.furniture_placements,
+      baseline: (det.baseline || []).filter(p => keep.has(p.id)),
       room_w: roomW.value,
       room_d: roomD.value,
-      furniture_list: editPlacements.value.map(p => p.type),
-      text_prompt: (typeof text === 'string' && text.trim()) || '重新規劃動線，讓走道順暢、家具配置合理',
+      room_type: roomTypeForPlan.value,
+      text_prompt: typeof text === 'string' ? text.trim() : '',
       fengshui_rules: fengshuiRulesFor(roomTypeForPlan.value),
       doors: det.doors,
       windows: det.windows,
     })
     if (!res.ok) throw new Error(await errorDetail(res))
     const data = await res.json()
-    const next = toEditable(data.scene_graph?.furniture_placements)
-    if (!next.length) throw new Error('沒有排出任何家具')
-    // layout agent 會重新編 id；同類型依序對回原本的家具，照片上的框才知道是誰被移動。
-    // 它多排的家具丟掉（照片裡沒有，只能憑空生成），沒排到的留在原位
-    const pool = [...editPlacements.value]
-    const matched = []
-    for (const p of next) {
-      const i = pool.findIndex(o => o.type === p.type)
-      if (i >= 0) matched.push({ ...p, id: pool.splice(i, 1)[0].id })
-    }
-    if (!matched.length) throw new Error('排出的家具對不上照片裡的家具')
-    // 被照片邊緣切到的家具（只拍到一部分）搬不動，留在原位
-    const base = Object.fromEntries((det.baseline || []).map(p => [p.id, p]))
-    const cut = new Set((det.furniture_placements || []).filter(p => isEdgeCut(p.image_box)).map(p => p.id))
-    let arranged = [...matched, ...pool].map(p => (cut.has(p.id) && base[p.id] ? base[p.id] : p))
-    // layout agent 不知道鏡頭拍得到哪裡：排到照片外的家具往原位拉回，停在看得到的地方（只做換算，不花錢）
-    try {
-      const fit = await jsonFetch('/api/photo-fit-view', {
-        photo_path: spacePhotoPath.value, image_path: spacePhotoPath.value,
-        detected: det.furniture_placements, baseline: det.baseline, placements: arranged,
-        room_w: roomW.value, room_d: roomD.value,
-      })
-      if (fit.ok) {
-        const data = await fit.json()
-        arranged = data.placements
-        if (data.pulled?.length) {
-          const name = (id) => furnitureLabel((det.furniture_placements || []).find(p => p.id === id)?.type || '') || id
-          photoLayoutError.value = `提醒：${data.pulled.map(name).join('、')}原本排到照片拍不到的地方，已往原位拉回到看得到的位置。`
-        }
-      }
-    } catch { /* 拉回失敗不影響重排結果 */ }
-    editPlacements.value = arranged
+    if (!data.placements?.length) throw new Error('沒有排出任何家具')
+    // 排版 AI 轉過的家具帶 front（正面朝向），2D／3D 才畫得出方向
+    editPlacements.value = data.placements.map(p => ({ ...toEditable([p])[0], ...(p.front ? { front: p.front } : {}) }))
+    const name = (id) => furnitureLabel((det.furniture_placements || []).find(p => p.id === id)?.type || '') || id
+    const notes = []
+    if (data.locked?.length) notes.push(`${data.locked.map(name).join('、')}只拍到一部分，留在原位`)
+    if (data.pulled?.length) notes.push(`${data.pulled.map(name).join('、')}原本排到照片拍不到的地方，已拉回看得到的位置`)
+    if (notes.length) photoLayoutError.value = `提醒：${notes.join('；')}。`
   } catch (e) {
-    photoLayoutError.value = `自動重排失敗：${e.message}`
+    photoLayoutError.value = `自動規劃失敗：${e.message}`
   } finally {
     photoLayoutLoading.value = false
   }
