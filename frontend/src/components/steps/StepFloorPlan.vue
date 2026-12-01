@@ -13,8 +13,8 @@
  *    報告本身顯示在 StudioView 的右欄（全局資訊），不佔畫布下方的空間。
  */
 import { computed, defineAsyncComponent, watch } from 'vue'
-import { Icon } from '@iconify/vue'
 import LayoutEditor from '@/components/LayoutEditor.vue'
+import ViewToggle from '@/components/ViewToggle.vue'
 import { useDesignFlow } from '@/composables/useDesignFlow'
 
 // three.js 約 700KB，只有切到 3D 才下載
@@ -60,16 +60,7 @@ function goNext() {
   <div class="floor-plan-step">
     <!-- 2D／3D 切換放在畫布上方自成一列：兩種模式位置不變，也不會蓋到手機上橫向捲動的工具列 -->
     <div v-if="editPlacements.length" class="stage-head">
-      <div class="view-toggle" role="radiogroup" aria-label="檢視模式">
-        <button
-          v-for="m in VIEW_MODES" :key="m.key" type="button" role="radio"
-          :aria-checked="layoutViewMode === m.key" :class="{ active: layoutViewMode === m.key }"
-          @click="layoutViewMode = m.key"
-        >
-          <Icon :icon="m.icon" width="18" aria-hidden="true" />
-          {{ m.num }} {{ m.label }}
-        </button>
-      </div>
+      <ViewToggle v-model="layoutViewMode" :modes="VIEW_MODES" />
     </div>
     <div class="stage">
       <LayoutEditor
@@ -114,42 +105,11 @@ function goNext() {
 .floor-plan-step { display: flex; flex-direction: column; }
 
 .stage-head { display: flex; justify-content: flex-end; align-items: center; margin-bottom: 0.75rem; }
-.view-toggle {
-  display: inline-flex;
-  padding: 3px;
-  border: 1px solid var(--db-line);
-  border-radius: var(--db-radius-pill);
-  background: var(--db-chip-soft);
-}
-.view-toggle button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: 40px;
-  padding: 0 1.1rem 0 0.9rem;
-  border: none;
-  border-radius: var(--db-radius-pill);
-  background: none;
-  color: var(--db-text-soft);
-  font-family: var(--db-font-body);
-  font-size: 0.95rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.18s, color 0.18s, box-shadow 0.18s;
-}
-.view-toggle button:hover:not(.active) { color: var(--db-text); }
-.view-toggle button.active {
-  background: var(--db-ink);
-  color: #fff;
-  box-shadow: 0 2px 8px rgba(28, 24, 18, 0.18);
-}
-.view-toggle button:focus-visible { outline: 2px solid var(--db-accent-deep); outline-offset: 2px; }
 .label-short { display: none; }
 @media (max-width: 640px) {
   .label-full { display: none; }   /* 手機上整句會折成兩行 */
   .label-short { display: inline; }
-  .view-toggle { display: flex; width: 100%; }
-  .view-toggle button { flex: 1; justify-content: center; min-height: 44px; }
+  .stage-head :deep(.view-toggle) { flex: 1; }
 }
 
 .stage { position: relative; min-height: 430px; }
