@@ -4,6 +4,7 @@ import { Icon } from '@iconify/vue'
 import RoomWalls from '@/components/RoomWalls.vue'
 import RoomDims from '@/components/RoomDims.vue'
 import { doorKeepouts as doorKeepoutsOf, settlePlacements } from '@/utils/roomGeometry'
+import { faceOf as faceOfItem, rotateItem } from '@/utils/rotateFurniture'
 import {
   furnitureLabel, furnitureIcon, furnitureDefaultSize,
   ROOM_OPTIONS, FURNITURE_BY_ROOM,
@@ -25,18 +26,8 @@ const props = defineProps({
 })
 
 const FACING_TEXT = { up: '上', down: '下', left: '左', right: '右' }
-const CW = { up: 'right', right: 'down', down: 'left', left: 'up' }
-const SCREEN_TO_FRONT = { up: 'far', down: 'near', left: 'left', right: 'right' }
-const FRONT_TO_SCREEN = { far: 'up', near: 'down', left: 'left', right: 'right' }
-// 使用者轉過的以 front 為準（後端健檢回來前就要看得到），其餘用後端推算的朝向
-// 桌几、盆栽、地毯等四面都一樣的家具不標正面
-const NO_FRONT_TYPES = new Set([
-  'coffee_table', 'side_table', 'dining_table', 'desk', 'plant', 'rug', 'carpet', 'lamp', 'bean_bag', 'drying_rack',
-])
-const hasFront = (item) => !!item && !NO_FRONT_TYPES.has(item.type)
 const canRotate = (item) => !!item   // 轉的是整件家具的佔地；沒有正面的（桌子）只是不畫朝向箭頭
-const faceOf = (item) => hasFront(item)
-  ? FRONT_TO_SCREEN[item.front] || props.facing?.[item.id] || '' : ''
+const faceOf = (item) => faceOfItem(item, props.facing)
 const emit = defineEmits(['update:placements', 'room-size-changed', 'opening-change'])
 
 // 公尺，點畫布外框可直接調整（雙向綁定回父層，3D 預覽/最終渲染跟著用同一組數字）
@@ -93,6 +84,20 @@ function collidesWithOthers(rect, excludeId) {
   return items.value.some((it) => (
     it.id !== excludeId && rectsOverlap(rect, it)
   ))
+}
+// 跟門口範圍與其他家具重疊的總面積
+const overlapOf = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
+  * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+function overlapArea(rect, excludeId) {
+  let sum = 0
+  for (const k of doorKeepouts.value) sum += overlapOf(rect, k)
+  for (const it of items.value) if (it.id !== excludeId) sum += overlapOf(rect, it)
+  return sum
+}
+// 拖曳／縮放時擋不擋：原本就跟別的家具或門口疊在一起（照片偵測、匯入的擺法常有），
+// 只要這一步沒有疊得更多就放行，才拉得開；原本沒疊的照舊不准疊上去
+function blocksMove(next, cur, excludeId) {
+  return overlapArea(next, excludeId) > overlapArea(cur, excludeId) + 1e-9
 }
 const labelOf = (t) => furnitureLabel(t)
 const iconOf = (t) => furnitureIcon(t)
@@ -175,14 +180,14 @@ function onMove(e) {
     if (drag.mode === 'move') {
       const x = clamp(drag.ox + dx, b.x0, b.x1 - it.w)
       const y = clamp(drag.oy + dy, b.y0, b.y1 - it.h)
-      // 撞到別的家具（非地毯類）：卡在目前位置，不繼續往那個方向移動
-      if (collidesWithOthers({ x, y, w: it.w, h: it.h }, it.id)) return it
+      // 撞到別的家具或門口：卡在目前位置，不繼續往那個方向移動（原本就疊著的可以往外拉）
+      if (blocksMove({ x, y, w: it.w, h: it.h }, it, it.id)) return it
       return { ...it, x, y }
     }
     // resize from bottom-right corner
     const w = clamp(drag.ow + dx, MIN, b.x1 - drag.ox)
     const h = clamp(drag.oh + dy, MIN, b.y1 - drag.oy)
-    if (collidesWithOthers({ x: drag.ox, y: drag.oy, w, h }, it.id)) return it
+    if (blocksMove({ x: drag.ox, y: drag.oy, w, h }, it, it.id)) return it
     return { ...it, w, h }
   })
   commit(next)
@@ -202,7 +207,7 @@ function onUp() {
       if (y < b.y0 + SNAP) y = b.y0
       if (y + h > b.y1 - SNAP) y = b.y1 - h
       // 貼牆會撞到別的家具的話，維持原位不貼牆
-      if ((x !== ox || y !== oy) && collidesWithOthers({ x, y, w, h }, it.id)) return it
+      if ((x !== ox || y !== oy) && blocksMove({ x, y, w, h }, it, it.id)) return it
       return { ...it, x, y }
     })
     commit(next)
@@ -278,24 +283,7 @@ const OP_SIDE = { top: '上牆', bottom: '下牆', left: '左牆', right: '右�
 // （寫進去讓後端箭頭、生圖、3D 照使用者方向）。長寬用公尺對調再換回比例，非正方形房間才不會變形；
 // 轉完超出牆就推回牆內。跟後端風水一鍵調整的整組轉向（fengshui_audit._turn_group）同一套。
 function rotateNTimes90(item, times) {
-  let rotation = item.rotation || 0
-  let face = faceOf(item) || 'up'
-  for (let i = 0; i < times; i++) {
-    rotation = (rotation + 90) % 360
-    face = CW[face]
-  }
-  let { x, y, w, h } = item
-  if (times % 2) {
-    const b = bounds.value
-    const cx = x + w / 2, cy = y + h / 2
-    w = Math.min((item.h * roomD.value) / roomW.value, b.x1 - b.x0)
-    h = Math.min((item.w * roomW.value) / roomD.value, b.y1 - b.y0)
-    x = clamp(cx - w / 2, b.x0, b.x1 - w)
-    y = clamp(cy - h / 2, b.y0, b.y1 - h)
-  }
-  const next = { ...item, x, y, w, h, rotation }
-  if (hasFront(item)) next.front = SCREEN_TO_FRONT[face]
-  return next
+  return rotateItem(item, times, { roomW: roomW.value, roomD: roomD.value, bounds: bounds.value, facing: props.facing })
 }
 
 function applyRotation(item, steps) {
