@@ -4,7 +4,7 @@
  * 置換或刪除家具、家具估價清單），不必照順序。每個功能都是左邊大圖、右邊控制欄，
  * 版面沿用其他入口的同一功能。每個動作都以目前這一版為底產生新版本。
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import { Icon } from '@iconify/vue'
 import FurnitureMover from '@/components/FurnitureMover.vue'
 import LayoutEditor from '@/components/LayoutEditor.vue'
@@ -13,15 +13,18 @@ import QuotationPanel from '@/components/QuotationPanel.vue'
 import FengshuiMiniPlan from '@/components/FengshuiMiniPlan.vue'
 import { useDesignFlow } from '@/composables/useDesignFlow'
 import { adoptPhotoMove } from '@/composables/design-flow/photoLayout'
-import { fengshuiRulesFor, failingOf, describeMove } from '@/composables/design-flow/fengshui'
+import { fengshuiRulesFor, failingOf, describeMove, openingBox } from '@/composables/design-flow/fengshui'
 import { jsonFetch } from '@/config/api'
 import { furnitureLabel } from '@/config/furniture'
+
+// three.js 很大，切到 3D 才下載（跟平面圖步驟同一個元件）
+const LayoutPreview3D = defineAsyncComponent(() => import('@/components/LayoutPreview3D.vue'))
 
 const {
   spacePhoto, spacePhotoPath, photoDetection, photoLayoutError, photoBusy, photoLayoutLoading,
   photoVersions, photoCurrent, photoStylePrompt, photoQuoting, currentVersion, editableFurniture, styleVersionIndex,
   styleOptions, styleDemoImages,
-  editPlacements, roomW, roomD, roomTypeForPlan, fengshuiEnabled,
+  editPlacements, roomW, roomD, roomTypeForPlan, fengshuiEnabled, photoPlanPrompt,
   uploadPhoto, restylePhoto, refinePhoto, quotePhoto, confirmDiscard,
   autoRelayoutPhoto, resetPhotoLayout, renderPhotoLayout,
 } = useDesignFlow()
@@ -53,13 +56,21 @@ const styleThumb = (id) => photoVersions.value[styleVersionIndex(id)]?.url || st
 // 不帶照片的 scene_graph：後端照「沒有排版相機」的圖處理，家具從圖本身切
 const movePlan = computed(() => (currentVersion.value ? { generated_image_path: currentVersion.value.path } : null))
 
-// ── AI 優化佈局：先健檢現況 → AI 重排（分數前後、搬了什麼、解決什麼）→ 在照片上搬過去並前後對照 ──
-const moveMode = ref('drag')   // drag = 圖上拖曳 | ai = AI 優化佈局
-const aiView = ref('photo')    // photo = 照片標出問題 | edit = 俯視圖微調 | compare = 生成後前後對照
+// ── 重新規劃動線：先健檢現況 → AI 重排或自己在平面圖／3D 拖（分數前後、搬了什麼、解決什麼）
+//    → 依新位置生成（後端 /api/photo-move，預設走重畫原家具的 regen 版，失敗退回剪貼）並前後對照 ──
+const moveMode = ref('drag')   // drag = 照片上直接拖 | ai = 重新規劃動線
+const aiView = ref('photo')    // photo = 照片標出問題 | edit = 平面圖拖曳 | 3d = 平面圖＋3D 並排 | compare = 生成後前後對照
+const AI_VIEWS = [
+  { key: 'photo', icon: 'mdi:image-outline', label: '照片' },
+  { key: 'edit', icon: 'mdi:floor-plan', label: '平面圖' },
+  { key: '3d', icon: 'mdi:cube-outline', label: '3D' },
+]
 const aiOpen = computed(() => tool.value === 'layout' && moveMode.value === 'ai')
 const posKey = (list) => JSON.stringify((list || []).map(p => [p.id, p.x, p.y, p.w, p.h, p.rotation || 0]))
 const layoutChanged = computed(() => posKey(editPlacements.value) !== posKey(photoDetection.value?.baseline))
 function onPlacements(next) { editPlacements.value = next }
+// 編輯器自己把家具推離門口／牆內緣的校正不收：照片裡家具本來就在那，不算使用者搬了
+function onEditorPlacements(next, meta) { if (!meta?.auto) onPlacements(next) }
 
 // 健檢跟平面圖步驟同一支 API，門窗用照片偵測到的
 const before = ref(null)   // 照片原本擺法
@@ -134,12 +145,43 @@ const boxStyle = ([x0, y0, x1, y1]) => ({
   left: `${x0 * 100}%`, top: `${y0 * 100}%`, width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`,
 })
 
+// 平面圖與 3D 共用照片偵測到的門窗，換成編輯器的 geometry 格式（side + 沿牆比例 + 公尺寬）
+const WALL_TO_SIDE = { far: 'top', near: 'bottom', left: 'left', right: 'right' }
+const photoGeometry = computed(() => {
+  const det = photoDetection.value
+  if (!det) return null
+  const openings = [['door', det.doors], ['window', det.windows]].flatMap(([type, list]) => (list || [])
+    .filter(o => WALL_TO_SIDE[o.wall])
+    .map((o, i) => ({ id: `${type}_${i}`, type, side: WALL_TO_SIDE[o.wall], frac: o.pos ?? 0.5, width: o.width_m ?? 0.9, ref: o })))
+  return { wallT: { top: 0.1, left: 0.1, right: 0.1, bottom: 0.1 }, openings }
+})
+// 使用者在平面圖上修正門窗（照片看不到的門多半是猜的）：寫回偵測結果，健檢跟著重算
+function onOpeningChange(id, patch) {
+  const o = photoGeometry.value?.openings.find(x => x.id === id)
+  if (!o) return
+  if (patch.frac != null) o.ref.pos = patch.frac
+  if (patch.width != null) o.ref.width_m = patch.width
+  Object.assign(o.ref, openingBox(o.ref.wall, o.ref.pos, o.ref.width_m, roomW.value, roomD.value), { assumed: false })
+  reauditBefore()
+}
+let beforeSeq = 0
+async function reauditBefore() {
+  const seq = ++beforeSeq
+  const r = await audit(photoDetection.value.baseline).catch(() => null)
+  if (seq === beforeSeq && r) before.value = r
+  if (layoutChanged.value) after.value = await audit(editPlacements.value).catch(() => after.value)
+}
+const scene3d = computed(() => ({ furniture_placements: editPlacements.value }))
+const space3d = computed(() => ({ estimated_size: { width: roomW.value, depth: roomD.value } }))
+
 const compare = ref(null)   // { before, after } 生成前後的圖
 const split = ref(50)
 async function applyLayout() {
   const base = currentVersion.value?.aligned ? currentVersion.value : photoVersions.value[0]
+  const count = photoVersions.value.length
   await renderPhotoLayout()
-  if (photoLayoutError.value) return
+  // 成功時也可能留「提醒」訊息（家具搬到拍不到的地方等），以有沒有多一個版本判斷
+  if (photoVersions.value.length === count) return
   compare.value = { before: base.url, after: currentVersion.value.url }
   split.value = 50
   aiView.value = 'compare'
@@ -224,20 +266,40 @@ function savePhotoQuote(q) {
       <section class="ps-main">
         <div
           class="stage"
-          :class="{ 'stage--canvas': tool === 'replace', 'stage--mover': tool === 'layout' && moveMode === 'drag', 'stage--editor': aiOpen && aiView === 'edit' }"
+          :class="{
+            'stage--canvas': tool === 'replace', 'stage--mover': tool === 'layout' && moveMode === 'drag',
+            'stage--editor': aiOpen && (aiView === 'edit' || aiView === '3d'), 'stage--split': aiOpen && aiView === '3d',
+          }"
         >
           <template v-if="aiOpen">
+            <!-- 照片／平面圖／3D 切換：都看同一份 editPlacements，任一邊拖曳另一邊即時跟著動 -->
+            <div v-if="aiView !== 'compare'" class="view-seg seg" role="radiogroup" aria-label="檢視方式">
+              <button
+                v-for="v in AI_VIEWS" :key="v.key" type="button" role="radio"
+                :aria-checked="aiView === v.key" :class="{ active: aiView === v.key }" @click="aiView = v.key"
+              ><Icon :icon="v.icon" aria-hidden="true" />{{ v.label }}</button>
+            </div>
             <LayoutEditor
-              v-if="aiView === 'edit'"
+              v-if="aiView === 'edit' || aiView === '3d'"
               :placements="editPlacements"
               v-model:room-w="roomW"
               v-model:room-d="roomD"
               :room-type="roomTypeForPlan"
+              :geometry="photoGeometry"
               :highlight="issuesAfter.flatMap(f => f.offenders)"
-              @update:placements="onPlacements"
+              @update:placements="onEditorPlacements"
+              @opening-change="onOpeningChange"
+            />
+            <LayoutPreview3D
+              v-if="aiView === '3d'"
+              :scene-graph="scene3d"
+              :space-info="space3d"
+              :geometry="photoGeometry"
+              editable
+              @layout-changed="onPlacements"
             />
             <!-- 前後對照：新圖在下、原圖疊在上面只露出滑桿左邊 -->
-            <div v-else-if="aiView === 'compare' && compare" class="photo-wrap">
+            <div v-if="aiView === 'compare' && compare" class="photo-wrap">
               <img :src="compare.after" alt="新的家具位置" class="photo-img" />
               <img :src="compare.before" alt="" class="cmp-before" :style="{ clipPath: `inset(0 ${100 - split}% 0 0)` }" />
               <span class="cmp-line" :style="{ left: `${split}%` }" aria-hidden="true" />
@@ -245,7 +307,7 @@ function savePhotoQuote(q) {
               <span class="cmp-tag cmp-tag--r" aria-hidden="true">新擺法</span>
               <input v-model.number="split" type="range" min="0" max="100" class="cmp-range" aria-label="拖曳比較原本與新擺法" />
             </div>
-            <div v-else class="photo-wrap">
+            <div v-else-if="aiView === 'photo' || aiView === 'compare'" class="photo-wrap">
               <img :src="photoVersions[0].url" alt="原照片" class="photo-img" />
               <span
                 v-for="b in photoBoxes" :key="b.id" class="pbox"
@@ -330,15 +392,16 @@ function savePhotoQuote(q) {
         <template v-else-if="tool === 'layout'">
           <div class="seg mode-seg" role="group" aria-label="調整方式">
             <button type="button" :class="{ active: moveMode === 'drag' }" :aria-pressed="moveMode === 'drag'" @click="moveMode = 'drag'">
-              <Icon icon="mdi:cursor-move" aria-hidden="true" /> 拖曳搬動
+              <Icon icon="mdi:cursor-move" aria-hidden="true" /> 照片上拖曳
             </button>
             <button type="button" :class="{ active: moveMode === 'ai' }" :aria-pressed="moveMode === 'ai'" @click="moveMode = 'ai'">
-              <Icon icon="mdi:auto-fix" aria-hidden="true" /> AI 優化佈局
+              <Icon icon="mdi:floor-plan" aria-hidden="true" /> 重新規劃動線
             </button>
           </div>
 
           <template v-if="moveMode === 'drag'">
             <p class="side-note">在圖上直接拖曳家具到新位置，可以一次搬好幾件，按「套用」後 AI 會補上原位置並融合光影。</p>
+            <p class="side-note">想一次重排整間、看風水動線分數或 3D，改用「重新規劃動線」。</p>
             <p class="side-note">第一次會先辨識圖上的家具，約需 40 秒。每次套用都會多一個版本，可以從下方版本列切回去比較。</p>
           </template>
 
@@ -362,15 +425,22 @@ function savePhotoQuote(q) {
 
             <!-- 2. AI 建議 -->
             <section class="ai-step">
-              <h3 class="step-title"><span class="step-no">2</span>AI 建議的擺法</h3>
+              <h3 class="step-title"><span class="step-no">2</span>新的擺法</h3>
               <template v-if="!layoutChanged">
-                <p class="side-note">AI 會依門窗、動線與風水，重新擺放同一組家具。</p>
-                <button type="button" class="db-btn db-btn--ghost" :disabled="busy" @click="autoRelayoutPhoto">
-                  <Icon icon="mdi:auto-fix" aria-hidden="true" />AI 自動重排
-                </button>
-                <button type="button" class="re-link" @click="aiView = aiView === 'edit' ? 'photo' : 'edit'">
-                  {{ aiView === 'edit' ? '回到照片' : '或自己在俯視圖上擺' }}
-                </button>
+                <p class="side-note">讓 AI 依門窗、動線與風水重排同一組家具，或切到「平面圖」「3D」自己拖。</p>
+                <label class="field-label" for="plan-prompt">想要怎樣的動線？（選填）</label>
+                <textarea
+                  id="plan-prompt" v-model="photoPlanPrompt" class="db-textarea" rows="2"
+                  placeholder="例如：沙發靠窗、走道留寬一點、書桌不要背對門"
+                />
+                <div class="side-actions">
+                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy" @click="autoRelayoutPhoto">
+                    <Icon icon="mdi:auto-fix" aria-hidden="true" />AI 自動重排
+                  </button>
+                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" @click="aiView = 'edit'">
+                    <Icon icon="mdi:gesture-tap-hold" aria-hidden="true" />自己在平面圖上擺
+                  </button>
+                </div>
               </template>
               <template v-else>
                 <div v-if="after && scores.length" class="scores">
@@ -394,13 +464,10 @@ function savePhotoQuote(q) {
                     <Icon icon="mdi:alert-circle-outline" aria-hidden="true" />還沒解決：{{ f.label }}<small>{{ names(f.offenders) }}</small>
                   </li>
                 </ul>
-                <p v-if="aiView === 'edit'" class="side-note">俯視圖上方是遠處的牆、下方靠近鏡頭；點一下家具可以旋轉或刪除。</p>
+                <p v-if="aiView === 'edit' || aiView === '3d'" class="side-note">平面圖上方是遠處的牆、下方靠近鏡頭；點一下家具可以旋轉或刪除，門窗也能沿牆拖到正確位置。</p>
                 <div class="side-actions">
                   <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy" @click="autoRelayoutPhoto">
-                    <Icon icon="mdi:refresh" aria-hidden="true" />再排一次
-                  </button>
-                  <button type="button" class="db-btn db-btn--ghost db-btn--sm" @click="aiView = aiView === 'edit' ? 'photo' : 'edit'">
-                    <Icon :icon="aiView === 'edit' ? 'mdi:image-outline' : 'mdi:pencil-ruler'" aria-hidden="true" />{{ aiView === 'edit' ? '看照片' : '自己微調' }}
+                    <Icon icon="mdi:refresh" aria-hidden="true" />AI 再排一次
                   </button>
                   <button type="button" class="db-btn db-btn--ghost db-btn--sm" :disabled="busy" title="回到照片原本的擺法" @click="resetPhotoLayout">
                     <Icon icon="mdi:restore" aria-hidden="true" />還原
@@ -423,7 +490,7 @@ function savePhotoQuote(q) {
                 <button type="button" class="db-btn" :disabled="busy || !layoutChanged" @click="applyLayout">
                   <Icon icon="mdi:image-auto-adjust" aria-hidden="true" />依新位置生成
                 </button>
-                <p class="side-note">只把家具搬到新位置，房間其他部分不重畫，約 40 秒。</p>
+                <p class="side-note">沿用照片裡同一件家具重畫到新位置，牆面與其他部分鎖回原照片；某件對不上時那件改用剪貼，被照片邊緣切到的家具留在原位。約 1–2 分鐘。</p>
               </template>
             </section>
           </template>
@@ -523,8 +590,15 @@ function savePhotoQuote(q) {
 .stage--mover { align-items: stretch; overflow-y: auto; }
 .stage--mover :deep(.fm-img) { max-height: calc(var(--ps-h) - 160px); }
 /* AI 優化佈局：俯視編輯器撐滿整個框 */
-.stage--editor { align-items: stretch; padding: 0.6rem; background: #fff; border: 1px solid #ebe7e0; overflow: auto; }
+.stage--editor { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0.5rem; padding: 0.6rem; background: #fff; border: 1px solid #ebe7e0; overflow: auto; }
 .stage--editor :deep(.editor) { flex: 1; min-height: 0; }
+/* 平面圖＋3D 並排：平面圖只留畫布（家具面板收起來），3D 在右邊 */
+.stage--split { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto minmax(0, 1fr); align-items: start; }
+.stage--split .view-seg { grid-column: 1 / -1; }
+.stage--split :deep(.palette) { display: none; }
+.view-seg { display: inline-flex; align-self: center; justify-self: center; flex-shrink: 0; }
+.view-seg button { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.4rem 0.9rem; }
+.stage:not(.stage--editor) > .view-seg { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2; background: #fff; }
 .mode-seg { display: flex; }
 .mode-seg button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; padding: 0.55rem 0.5rem; }
 .side-actions .db-btn, .ps-side > .db-btn { gap: 0.35rem; }
@@ -659,6 +733,10 @@ function savePhotoQuote(q) {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 中等寬度：並排太擠，平面圖在上、3D 在下 */
+@media (max-width: 1100px) {
+  .stage--split { grid-template-columns: 1fr; grid-template-rows: none; }
+}
 @media (max-width: 760px) {
   .ps { height: auto; }
   .ps-top { flex-direction: column; align-items: stretch; }
@@ -668,6 +746,8 @@ function savePhotoQuote(q) {
   .ps-tab { flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.25rem; border-radius: 12px; font-size: 0.75rem; }
   .stage { min-height: 0; }
   .stage--canvas, .stage--mover { min-height: 360px; }
+  .stage--editor { min-height: 420px; }
+  .stage--split { grid-template-columns: 1fr; }
   .swap-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .ps-side { overflow: visible; }
 }

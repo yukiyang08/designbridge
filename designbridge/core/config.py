@@ -222,3 +222,11 @@ class Config:
     MOVE_FURNITURE_DEPTH_SCALE: float = float(os.getenv("DESIGNBRIDGE_MOVE_FURNITURE_DEPTH_SCALE", "0.5"))
     # 第二段只修貼上的家具本體＋邊緣：補回放大掉的細節、融光影；太高家具會被改掉，0 = 跳過
     MOVE_FURNITURE_HARMONIZE_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_MOVE_FURNITURE_HARMONIZE_STRENGTH", "0.3"))
+    # 照片搬家具：前後移動換算成像素要焦距，照片沒有就用這個水平視角估（手機主鏡頭約 65–75 度）
+    PHOTO_MOVE_HFOV: float = float(os.getenv("DESIGNBRIDGE_PHOTO_MOVE_HFOV", "70"))
+    # LaMa 補大洞會糊成一片：再用空房深度當 ControlNet 低強度重畫補回紋理；0.55 實測會在洞裡畫出馬桶，0 = 只用 LaMa
+    # regen：照平面圖用 3D 佔位＋原家具參考圖重畫（photo_regen）｜paste：原圖剪貼。regen 失敗會退回 paste
+    PHOTO_MOVE_MODE: str = os.getenv("DESIGNBRIDGE_PHOTO_MOVE_MODE", "regen").strip().lower()
+    # regen 每件家具一次生成幾張、挑輪廓最吻合的（AI 會把床頭畫高）
+    PHOTO_REGEN_CANDIDATES: int = int(os.getenv("DESIGNBRIDGE_PHOTO_REGEN_CANDIDATES", "2"))
+    PHOTO_MOVE_FILL_REFINE_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_PHOTO_MOVE_FILL_REFINE_STRENGTH", "0.3"))

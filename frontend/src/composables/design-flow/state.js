@@ -442,6 +442,8 @@ export const photoBusy             = ref('')     // 進行中的工作說明，�
 export const photoStyleId          = ref('')     // 最近套用的風格，移家具重生時沿用
 // 照片工作台自己的風格描述：不用 extraPrompt，那個會存進草稿、把別的入口打過的字帶進來
 export const photoStylePrompt      = ref('')
+// 重新規劃動線：使用者對新動線的需求（給自動重排）
+export const photoPlanPrompt       = ref('')
 export const photoQuoting          = ref(false)
 
 // ── 風格 ──

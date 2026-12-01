@@ -32,7 +32,7 @@ import {
   spacePhoto, spacePhotoPath,
   fengshuiReport, fengshuiReportLoading, fengshuiLastFix, fengshuiHighlight, photoAudit, photoAuditLoading, photoAuditError,
   photoDetection, photoLayoutLoading, photoLayoutError,
-  photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoQuoting,
+  photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoPlanPrompt, photoQuoting,
   selectedStyle, noStyleReference, styleMethod, styleRefImage,
   styleOptions, styleLoading, styleError,
   styleCandidates, candidatesLoading, candidatesError, candidatesSearched, confirmedStyle, matchedStylePreview,
@@ -94,7 +94,7 @@ export function useDesignFlow() {
     // 空間照片
     spacePhoto, spacePhotoPath,
     photoDetection, photoLayoutLoading, photoLayoutError, detectPhotoLayout, autoRelayoutPhoto, resetPhotoLayout,
-    photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoQuoting,
+    photoVersions, photoCurrent, photoBusy, photoStyleId, photoStylePrompt, photoPlanPrompt, photoQuoting,
     currentVersion, editableFurniture, styleVersionIndex, uploadPhoto, restylePhoto, renderPhotoLayout, refinePhoto, quotePhoto,
     // 風水＋動線健檢
     fengshuiEnabled, fengshuiExcluded, fengshuiRules, fengshuiRulesFor,

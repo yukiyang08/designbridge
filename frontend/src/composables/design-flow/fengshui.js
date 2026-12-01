@@ -33,7 +33,7 @@ export function fengshuiRulesFor(type) {
 
 const SIDE_TO_WALL = { top: 'far', bottom: 'near', left: 'left', right: 'right' }
 
-function openingBox(wall, frac, widthM, W, D) {
+export function openingBox(wall, frac, widthM, W, D) {
   if (wall === 'far' || wall === 'near') {
     const w = Math.min(0.9, widthM / W)
     return { x: Math.max(0, Math.min(1 - w, frac - w / 2)), y: wall === 'far' ? 0 : 0.98, w, h: 0.02, wall }
