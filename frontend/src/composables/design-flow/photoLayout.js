@@ -15,7 +15,7 @@ import { settlePlacements } from '@/utils/roomGeometry'
    sceneGraph 帶 source:'photo'，後端據此把改過的佈局疊回照片深度（見 projected_depth.reproject_scene_graph）。 */
 
 // 照片框貼著畫面左右或下緣：只拍到一部分，跟後端 photo_move.edge_cut 同一個判斷
-const isEdgeCut = (box) => !box || box[3] >= 0.98 || ((box[0] <= 0.02 || box[2] >= 0.98) && box[2] - box[0] < 0.15)
+export const isEdgeCut = (box) => !box || box[3] >= 0.98 || ((box[0] <= 0.02 || box[2] >= 0.98) && box[2] - box[0] < 0.15)
 
 const toEditable = (list) => (list || []).map((p, i) => ({
   id: p.id || `item_${i}`, type: p.type, x: p.x, y: p.y, w: p.w, h: p.h, rotation: p.rotation || 0,
@@ -65,8 +65,9 @@ export function resetPhotoLayout() {
   if (photoDetection.value) editPlacements.value = photoDetection.value.baseline
 }
 
-// 同一組家具交給 layout agent 重排，門窗用照片偵測到的；家具只換位置，不增不減
-export async function autoRelayoutPhoto() {
+// 同一組家具交給 layout agent 重排，門窗用照片偵測到的；家具只換位置，不增不減。
+// text 是使用者的動線需求，空的就讓 AI 自己規劃
+export async function autoRelayoutPhoto(text = '') {
   const det = photoDetection.value
   if (!det || photoLayoutLoading.value) return
   photoLayoutLoading.value = true
@@ -77,7 +78,7 @@ export async function autoRelayoutPhoto() {
       room_w: roomW.value,
       room_d: roomD.value,
       furniture_list: editPlacements.value.map(p => p.type),
-      text_prompt: photoPlanPrompt.value.trim() || '重新規劃動線，讓走道順暢、家具配置合理',
+      text_prompt: (typeof text === 'string' && text.trim()) || '重新規劃動線，讓走道順暢、家具配置合理',
       fengshui_rules: fengshuiRulesFor(roomTypeForPlan.value),
       doors: det.doors,
       windows: det.windows,
