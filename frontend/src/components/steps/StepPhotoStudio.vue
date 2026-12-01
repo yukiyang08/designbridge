@@ -65,7 +65,8 @@ const STAGE_VIEWS = [
 const showCompare = ref(false)   // 照片檢視下顯示生成前後對照
 const layoutOpen = computed(() => tool.value === 'layout' && !!photoDetection.value)
 const planView = computed(() => layoutOpen.value && stageView.value !== 'photo')
-watch(stageView, () => { showCompare.value = false })
+// 切到 2D／3D 才收掉前後對照；生成完會同時設 stageView='photo' 與 showCompare，不能在這裡被清掉
+watch(stageView, (v) => { if (v !== 'photo') showCompare.value = false })
 const posKey = (list) => JSON.stringify((list || []).map(p => [p.id, p.x, p.y, p.w, p.h, p.rotation || 0]))
 const layoutChanged = computed(() => posKey(editPlacements.value) !== posKey(photoDetection.value?.baseline))
 function onPlacements(next) { editPlacements.value = next }
@@ -137,6 +138,14 @@ const removed = computed(() => (layoutChanged.value
 // ── 照片檢視：沿用 FurnitureMover，在目前這一版圖上直接拖、按它自己的「套用」剪貼搬家具（/api/move-furniture）。
 //    它動的是圖上的像素，換不回平面圖座標，所以不跟 2D／3D 同步；2D／3D 的位置用「依新位置生成」 ──
 const movePlan = computed(() => (currentVersion.value ? { generated_image_path: currentVersion.value.path } : null))
+// 拖曳工具一掛上去就會辨識、切出家具圖層：只在使用者按「在照片上拖曳家具」後才開，
+// 換版本、換檢視、生成完都回到完整的圖
+const photoDrag = ref(false)
+watch([() => currentVersion.value?.path, stageView, tool, showCompare], () => { photoDrag.value = false })
+function onPhotoMoved(data) {
+  adoptPhotoMove(data)
+  photoDrag.value = false
+}
 // AI 規劃完切到平面圖，結果才看得到（照片檢視是另一套拖曳）
 let lastPlanText = ''   // 「再排一次」沿用上次的需求（AI 自動規劃就是空的）
 async function planLayout(text) {
@@ -272,7 +281,7 @@ function savePhotoQuote(q) {
         <div
           class="stage"
           :class="{
-            'stage--canvas': tool === 'replace', 'stage--mover': layoutOpen && stageView === 'photo' && !(showCompare && compare),
+            'stage--canvas': tool === 'replace', 'stage--mover': layoutOpen && stageView === 'photo' && photoDrag && !(showCompare && compare),
             'stage--editor': planView && stageView === '2d', 'stage--3d': planView && stageView === '3d',
           }"
         >
@@ -306,13 +315,19 @@ function savePhotoQuote(q) {
               <input v-model.number="split" type="range" min="0" max="100" class="cmp-range" aria-label="拖曳比較原本與新擺法" />
             </div>
             <FurnitureMover
-              v-else-if="movePlan"
+              v-else-if="photoDrag && movePlan"
               :key="currentVersion.path"
               :image-url="currentVersion.url"
               :plan="movePlan"
-              @applied="adoptPhotoMove"
-              @close="tool = 'style'"
+              @applied="onPhotoMoved"
+              @close="photoDrag = false"
             />
+            <template v-else>
+              <img :src="currentVersion.url" :alt="currentVersion.label" class="stage-img" />
+              <button type="button" class="db-btn db-btn--sm photo-drag-btn" :disabled="busy" @click="photoDrag = true">
+                <Icon icon="mdi:cursor-move" aria-hidden="true" />在照片上拖曳家具
+              </button>
+            </template>
           </template>
           <RefineCanvas
             v-else-if="tool === 'replace'"
@@ -383,7 +398,7 @@ function savePhotoQuote(q) {
         <template v-else-if="tool === 'layout'">
           <p v-if="stageView === 'photo'" class="side-lead">
             <Icon icon="mdi:gesture-tap-hold" aria-hidden="true" />
-            <span><b>照片：</b>點圖上的家具直接拖，按圖下方「套用」把家具剪下貼到新位置、補好原本的地方。</span>
+            <span><b>照片：</b>按圖下方「在照片上拖曳家具」，點家具直接拖，再按「套用」把家具剪下貼到新位置、補好原本的地方。</span>
           </p>
           <p v-else class="side-lead">
             <Icon icon="mdi:floor-plan" aria-hidden="true" />
@@ -606,6 +621,7 @@ function savePhotoQuote(q) {
 /* AI 優化佈局：照片標框＋前後對照 */
 .photo-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
 .photo-img { display: block; max-width: 100%; max-height: calc(var(--ps-h) - 150px); }
+.photo-drag-btn { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); gap: 0.35rem; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2); }
 .side-lead { display: flex; gap: 0.4rem; margin: 0; font-size: 0.85rem; line-height: 1.55; color: var(--db-text); }
 .side-lead svg { flex-shrink: 0; margin-top: 0.2rem; }
 .cmp-before { position: absolute; inset: 0; width: 100%; height: 100%; }
