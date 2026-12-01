@@ -396,6 +396,7 @@ function savePhotoQuote(q) {
 
         <!-- 調整家具位置 -->
         <template v-else-if="tool === 'layout'">
+          <h3 class="side-title"><Icon icon="mdi:routes" aria-hidden="true" /> 動線規劃</h3>
           <p v-if="stageView === 'photo'" class="side-lead">
             <Icon icon="mdi:gesture-tap-hold" aria-hidden="true" />
             <span><b>照片：</b>按圖下方「在照片上拖曳家具」，點家具直接拖，再按「套用」把家具剪下貼到新位置、補好原本的地方。</span>
