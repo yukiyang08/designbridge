@@ -5,7 +5,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { apiUrl } from '@/config/api'
 import { useFurnitureSelection } from '@/composables/useFurnitureSelection'
 import AppNav from '@/components/shell/AppNav.vue'
-import sceneBg from '@/assets/figma/room-bg.png'
 
 const { selectedCount, isSelected, toggle } = useFurnitureSelection()
 
@@ -155,11 +154,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="db-scene" :style="{ '--db-scene-image': `url(${sceneBg})` }">
-    <AppNav />
-    <div class="db-card furniture-page">
+  <div class="db-page">
+    <AppNav tone="paper" class="db-page-nav" />
+    <div class="db-page-body furniture-page">
     <header class="furniture-header">
-      <h1>家具查詢</h1>
+      <h1>家具查詢 <span v-if="total && !error" class="count">{{ total.toLocaleString() }} 件</span></h1>
       <div class="selected-summary">
         <RouterLink to="/cart" class="db-btn db-btn--sm cart-link">
           <Icon icon="mdi:heart-outline" aria-hidden="true" /> 我的收藏（{{ selectedCount }}）
@@ -214,27 +213,22 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="category-tabs">
+    <div class="seg category-tabs" role="group" aria-label="分類">
       <button
-        :class="['cat-tab', { active: activeCategory === '' }]"
-        @click="selectCategory('')"
-      >
-        全部
-      </button>
-      <button
-        v-for="cat in categories"
+        v-for="cat in ['', ...categories]"
         :key="cat"
-        :class="['cat-tab', { active: activeCategory === cat }]"
+        type="button"
+        :class="['seg-btn', { on: activeCategory === cat }]"
+        :aria-pressed="activeCategory === cat"
         @click="selectCategory(cat)"
       >
-        {{ categoryLabels[cat] || cat }}
+        {{ cat ? (categoryLabels[cat] || cat) : '全部' }}
       </button>
     </div>
 
     <div v-if="loading && !furniture.length" class="state-msg">載入中…</div>
     <div v-else-if="error" class="state-msg error">{{ error }}</div>
     <div v-else-if="!loading && furniture.length === 0" class="state-msg">沒有符合條件的家具</div>
-    <p v-else class="result-count">共 {{ total.toLocaleString() }} 件</p>
 
     <div v-if="!error && furniture.length" :class="['grid', { stale: loading }]" :aria-busy="loading">
       <article
@@ -289,13 +283,14 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.furniture-page { margin: 1.25rem auto 3rem; padding: 1.75rem 1.5rem 3rem; }
-
-.furniture-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
+/* 版面同「我的設計」：滿版白底、標題帶件數、分類用分段膠囊 */
+.furniture-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
 .furniture-header h1 {
-  margin: 0; font-family: var(--db-font-display); font-style: italic; font-weight: 500;
+  display: flex; align-items: center; gap: 0.6rem; margin: 0;
+  font-family: var(--db-font-display); font-style: italic; font-weight: 500;
   font-size: 1.6rem; color: var(--db-text);
 }
+.count { font-size: 0.85rem; color: var(--db-text-soft); font-style: normal; font-family: var(--db-font-body); }
 .selected-summary { display: flex; align-items: center; gap: 0.6rem; }
 .cart-link { text-decoration: none; }
 
@@ -303,7 +298,7 @@ onMounted(() => {
 .search-bar { position: relative; flex: 1 1 260px; max-width: 420px; }
 .filter-selects { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .filter-select {
-  appearance: none; padding: 0.45rem 2rem 0.45rem 0.9rem; border: 1px solid #d8d4cb; border-radius: var(--db-radius-pill);
+  appearance: none; padding: 0.45rem 2rem 0.45rem 0.9rem; border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill);
   background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 0.8rem center;
   color: var(--db-text); font-size: 0.85rem; font-family: inherit; cursor: pointer;
 }
@@ -317,7 +312,7 @@ onMounted(() => {
   .search-bar { flex: 1 1 0; min-width: 0; }
   .filter-toggle {
     display: inline-flex; align-items: center; gap: 0.3rem; flex: none; min-height: 40px; padding: 0 0.9rem;
-    border: 1px solid #d8d4cb; border-radius: var(--db-radius-pill); background: #fff;
+    border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill); background: #fff;
     color: var(--db-text); font: inherit; font-size: 0.85rem; cursor: pointer;
   }
   .filter-toggle.active { border-color: var(--db-accent-deep); background: var(--db-accent-soft); }
@@ -333,7 +328,7 @@ onMounted(() => {
 .search-icon { position: absolute; top: 50%; left: 0.9rem; transform: translateY(-50%); color: var(--db-text-soft); pointer-events: none; }
 .search-input {
   width: 100%; box-sizing: border-box; padding: 0.55rem 2.2rem 0.55rem 2.5rem;
-  border: 1px solid #d8d4cb; border-radius: var(--db-radius-pill); background: #fff;
+  border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill); background: #fff;
   color: var(--db-text); font-size: 0.88rem; font-family: inherit; outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
@@ -345,15 +340,13 @@ onMounted(() => {
 }
 .search-clear:hover { color: var(--db-danger); }
 
-.category-tabs { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.85rem; }
-.cat-tab {
-  padding: 0.35rem 1rem; border: 1px solid #d8d4cb; border-radius: var(--db-radius-pill);
-  background: #fff; color: var(--db-text); font-size: 0.88rem; cursor: pointer;
+.seg { display: inline-flex; flex-wrap: wrap; padding: 3px; gap: 2px; border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill); background: #fff; }
+.seg-btn {
+  min-height: 32px; padding: 0 0.85rem; border: 0; border-radius: var(--db-radius-pill);
+  background: none; color: var(--db-text-soft); font: inherit; font-size: 0.85rem; cursor: pointer;
 }
-.cat-tab:hover:not(.active) { background: var(--db-chip-soft); }
-.cat-tab.active { background: var(--db-accent); border-color: var(--db-accent); color: var(--db-on-accent); }
-
-.result-count { margin: 0.25rem 0 0; font-size: 0.8rem; color: var(--db-text-soft); }
+.seg-btn:hover { color: var(--db-text); }
+.seg-btn.on { background: var(--db-ink); color: #fff; }
 .card-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .card-brand--used { background: var(--db-accent-ink); color: #fff; }
 .card-brand { align-self: flex-start; padding: 0.05rem 0.5rem; border-radius: var(--db-radius-pill); background: var(--db-chip-soft); font-size: 0.7rem; color: var(--db-text-soft); }
@@ -390,7 +383,7 @@ onMounted(() => {
 .detail-link:hover { color: var(--db-text); }
 
 .favorite-btn {
-  margin-left: auto; padding: 0.28rem 0.85rem; border: 1px solid #d8d4cb; border-radius: var(--db-radius-pill);
+  margin-left: auto; padding: 0.28rem 0.85rem; border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill);
   background: #fff; color: var(--db-text); font-size: 0.78rem; cursor: pointer; transition: background 0.15s;
 }
 .favorite-btn:hover { background: var(--db-chip-soft); }
@@ -398,11 +391,10 @@ onMounted(() => {
 
 /* 手機：兩欄、分類單行橫滑，一屏看得到 4 件以上 */
 @media (max-width: 560px) {
-  .furniture-page { padding: 1.25rem 1rem 2rem; }
   .furniture-header h1 { font-size: 1.4rem; }
-  .category-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 0 -1rem 0.85rem; padding: 0 1rem 0.25rem; scrollbar-width: none; }
+  .category-tabs { display: flex; flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .category-tabs::-webkit-scrollbar { display: none; }
-  .cat-tab { flex: none; }
+  .seg-btn { flex: none; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-top: 0.75rem; }
   .card-body { padding: 0.6rem 0.65rem 0.7rem; gap: 0.2rem; }
   .card-name { font-size: 0.8rem; }
