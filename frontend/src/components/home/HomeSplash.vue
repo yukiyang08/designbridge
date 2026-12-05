@@ -1,7 +1,7 @@
 <script setup>
 /**
- * 首頁開場：第一次打開網站時播一次品牌動畫。播到一半白底淡出、首頁從後面浮現，
- * 最後 logo 縮小飛進導覽列 logo 的位置接上（兩邊 viewBox 相同，位置大小可以直接對齊）。
+ * 首頁開場：第一次打開網站時播一次品牌動畫。動畫播完白底開始淡出、首頁浮現，
+ * logo 再縮小飛進導覽列 logo 的位置（兩邊 viewBox 相同，位置大小可以直接對齊）。
  * 同一個分頁工作階段只播一次；點一下或按任意鍵跳過；系統設定減少動態時不播。
  */
 import { ref, onMounted, onBeforeUnmount } from 'vue'
@@ -9,8 +9,7 @@ import BrandIntro from '@/components/shell/BrandIntro.vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
 
 const SEEN_KEY = 'db-intro-seen'
-const REVEAL_AT_MS = 1600   // 屋頂合攏、窗亮起之後，白底開始淡出
-const HOLD_MS = 250         // 動畫播完停一下再飛
+const HOLD_MS = 600         // 動畫播完先讓首頁淡入一段再飛
 const FLY_MS = 800
 
 function alreadySeen() {
@@ -51,6 +50,12 @@ function fly() {
   later(close, FLY_MS)
 }
 
+// 白底淡出時間 = 停留＋飛行，logo 落定時首頁剛好完全浮現
+function reveal() {
+  revealed.value = true
+  later(fly, HOLD_MS)
+}
+
 function skip() {
   timers.forEach(clearTimeout)
   fly()
@@ -62,7 +67,6 @@ onMounted(() => {
   document.documentElement.classList.add('db-splash')
   document.documentElement.style.overflow = 'hidden'   // 開場時首頁不能先被捲走，飛行終點才對得準
   window.addEventListener('keydown', skip)
-  later(() => { revealed.value = true }, REVEAL_AT_MS)
 })
 onBeforeUnmount(() => { timers.forEach(clearTimeout); close() })
 </script>
@@ -70,11 +74,10 @@ onBeforeUnmount(() => { timers.forEach(clearTimeout); close() })
 <template>
   <div
     v-if="show" class="splash" :class="{ 'is-revealed': revealed, 'is-flying': flying }"
-    :style="{ '--fly': `${FLY_MS}ms` }" aria-hidden="true" @click="skip"
+    :style="{ '--fly': `${FLY_MS}ms`, '--fade': `${HOLD_MS + FLY_MS}ms` }" aria-hidden="true" @click="skip"
   >
     <div class="splash-bg" />
-    <div class="splash-glow" />
-    <div ref="logoEl" class="splash-logo" :style="flyStyle"><BrandIntro @done="later(fly, HOLD_MS)" /></div>
+    <div ref="logoEl" class="splash-logo" :style="flyStyle"><BrandIntro @done="reveal" /></div>
     <span class="splash-skip">點一下略過</span>
   </div>
 </template>
@@ -90,32 +93,25 @@ onBeforeUnmount(() => { timers.forEach(clearTimeout); close() })
 }
 .splash.is-flying { pointer-events: none; }
 
-/* 白底淡出，首頁從後面浮現 */
+/* 白底撐到 logo 動畫播完才淡出：太早露出照片會需要在 logo 後墊白光，看起來像一團霧 */
 .splash-bg {
   position: absolute;
   inset: 0;
   background: var(--db-card);
-  transition: opacity 1.4s ease;
+  transition: opacity var(--fade) ease;
 }
 .is-revealed .splash-bg { opacity: 0; }
-.is-flying .splash-bg { transition-duration: 0.4s; }
-
-/* logo 後面留一圈柔光，首頁照片浮現時字還看得清楚；飛走時一起散掉 */
-.splash-glow {
-  position: absolute;
-  width: min(820px, 120vw);
-  aspect-ratio: 2 / 1;
-  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.7) 55%, rgba(255, 255, 255, 0));
-  transition: opacity calc(var(--fly) * 0.6) ease;
-}
-.is-flying .splash-glow { opacity: 0; }
+/* 跳過時直接飛：淡出要跟飛行同時結束（已在淡出中的不受影響） */
+.is-flying .splash-bg { transition-duration: var(--fly); }
 
 .splash-logo {
   position: relative;
   width: min(460px, 72vw);
   transform-origin: 0 0;
-  transition: transform var(--fly) cubic-bezier(0.65, 0, 0.2, 1), opacity var(--fly) ease;
+  transition: transform var(--fly) cubic-bezier(0.65, 0, 0.2, 1), opacity var(--fly) ease, filter var(--fly) ease;
 }
+/* 飛行中轉成導覽列的白色 logo，落定時不會換色 */
+.is-flying .splash-logo { filter: brightness(0) invert(1) drop-shadow(0 1px 6px rgba(0, 0, 0, 0.45)); }
 
 .splash-skip {
   position: absolute;
@@ -129,7 +125,7 @@ onBeforeUnmount(() => { timers.forEach(clearTimeout); close() })
   animation: hint 0.6s ease 1.2s forwards;
   transition: opacity 0.3s;
 }
-.is-revealed .splash-skip { color: #fff; }
+.is-revealed .splash-skip { opacity: 0 !important; animation: none; }
 .is-flying .splash-skip { opacity: 0 !important; animation: none; }
 @keyframes hint { to { opacity: 0.8; } }
 

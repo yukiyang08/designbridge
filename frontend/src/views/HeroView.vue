@@ -12,11 +12,12 @@ import FengshuiDemo from '@/components/home/FengshuiDemo.vue'
 import CompareSlider from '@/components/home/CompareSlider.vue'
 import StyleDial from '@/components/home/StyleDial.vue'
 import StyleDeck from '@/components/home/StyleDeck.vue'
-import QuoteReceipt from '@/components/home/QuoteReceipt.vue'
+import QuoteShowcase from '@/components/home/QuoteShowcase.vue'
+import PanoShowcase from '@/components/home/PanoShowcase.vue'
 import HomeSplash from '@/components/home/HomeSplash.vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
 import heroBg from '@/assets/figma/room-bg.png'
-import panoCrop from '@/assets/home/pano-crop.jpg'
+import logo from '@/assets/brand/logo.svg'
 import thumbPlan from '@/assets/figma/entry-plan.png'
 import thumbPhoto from '@/assets/figma/entry-photo.png'
 import thumbScratch from '@/assets/figma/entry-scratch.png'
@@ -115,12 +116,15 @@ function untrack(e) {
         <h2 id="entries-h">讓設計，從你手邊的靈感開始</h2>
         <p class="entries-intro">一張平面圖、一張現況照，或一個還沒成形的念頭，都能成為新家的起點。</p>
         <ul>
-          <li v-for="e in ENTRIES" :key="e.t">
+          <li v-for="(e, i) in ENTRIES" :key="e.t">
             <button type="button" class="entry" @click="start" @pointermove="track($event, 12, -10)" @pointerleave="untrack">
-              <span class="entry-img"><img :src="e.img" alt="" loading="lazy" /></span>
-              <span class="entry-cap">
-                <span class="entry-label">{{ e.label }}</span>
-                <strong>{{ e.t }}</strong>
+              <span class="entry-img">
+                <img :src="e.img" alt="" loading="lazy" />
+                <span class="entry-cap">
+                  <span class="entry-label">0{{ i + 1 }}　{{ e.label }}</span>
+                  <strong>{{ e.t }}</strong>
+                  <span class="entry-go" aria-hidden="true">從這裡開始 →</span>
+                </span>
               </span>
             </button>
           </li>
@@ -134,31 +138,22 @@ function untrack(e) {
       <StyleDial />
       <StyleDeck />
 
-      <section class="duo" aria-label="更多功能">
-        <article class="pano-card">
-          <div class="pano" aria-hidden="true"><img :src="panoCrop" alt="" loading="lazy" /></div>
-          <div class="duo-copy">
-            <p class="eyebrow">360° 環景</p>
-            <h2>生成後，站進房間裡看看</h2>
-            <p>效果圖可以延伸成 360° 環景，用滑鼠或手指拖曳環顧四周。環景需要額外生成，約 30 到 60 秒。</p>
-          </div>
-        </article>
-        <article class="quote-card">
-          <div class="duo-copy">
-            <p class="eyebrow">家具報價</p>
-            <h2>設計完，順便算好預算</h2>
-            <p>依你的家具清單比對商品，列出品項與合計。報價獨立於生圖，需要時才產生。</p>
-          </div>
-          <QuoteReceipt />
-        </article>
-      </section>
+      <QuoteShowcase />
+
+      <PanoShowcase />
 
       <section class="cta" aria-labelledby="cta-h">
+        <div class="cta-bg" aria-hidden="true"><img :src="heroBg" alt="" loading="lazy" /></div>
         <h2 id="cta-h">準備好了嗎？</h2>
         <p>從一句描述或一張照片開始，幾分鐘就能看到你的家。</p>
         <button class="start-btn" type="button" @click="start">開始設計</button>
       </section>
     </main>
+
+    <footer class="site-foot">
+      <RouterLink to="/" class="foot-brand" aria-label="DesignBridge 首頁"><img :src="logo" alt="DesignBridge" /></RouterLink>
+      <small>© {{ new Date().getFullYear() }} DesignBridge</small>
+    </footer>
   </div>
 </template>
 
@@ -275,7 +270,7 @@ function untrack(e) {
   margin: 0 auto;
   padding: clamp(3.5rem, 8vw, 6rem) 0 clamp(2rem, 5vw, 4rem);
 }
-.entries h2, .duo h2, .cta h2 {
+.entries h2, .cta h2 {
   margin: 0 0 1.5rem;
   font-family: var(--db-font-display);
   font-style: italic;
@@ -288,8 +283,7 @@ function untrack(e) {
 .entries-intro { max-width: 55ch; margin: 0 0 2rem; color: var(--db-text-soft); line-height: 1.8; }
 .entries ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1rem, 2.4vw, 2rem); }
 .entry {
-  display: grid;
-  gap: 0.85rem;
+  display: block;
   width: 100%;
   padding: 0;
   border: none;
@@ -299,66 +293,65 @@ function untrack(e) {
   text-align: left;
 }
 .entry { perspective: 800px; }
+/* 文字直接壓在圖上：三張圖風格不一（平面圖 vs 照片），靠同一層深色漸層統一 */
 .entry-img {
-  display: block; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: var(--db-accent-soft);
+  position: relative; display: block; aspect-ratio: 4 / 5; border-radius: var(--db-radius-card, 12px); overflow: hidden; background: var(--db-accent-soft);
   transform: rotateY(calc(var(--mx, 0) * 1deg)) rotateX(calc(var(--my, 0) * 1deg));
   transition: transform 0.3s ease-out, box-shadow 0.3s;
 }
 .entry:hover .entry-img { box-shadow: 0 18px 40px rgba(49, 49, 49, 0.18); }
 .entry-img img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.4s; }
 .entry:hover .entry-img img { transform: scale(1.04); }
-.entry:hover strong { text-decoration: underline; text-underline-offset: 0.3em; }
+.entry-img::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, rgba(30, 27, 24, 0.82) 0%, rgba(30, 27, 24, 0.35) 45%, rgba(30, 27, 24, 0) 70%); }
 .entry:focus-visible { outline: 3px solid var(--db-accent); outline-offset: 4px; border-radius: 12px; }
-.entry-cap { display: grid; gap: 0.2rem; }
-.entry-label { color: var(--db-accent-ink); font-size: 0.82rem; letter-spacing: 0.08em; }
-.entry strong { font-family: var(--db-font-display); font-weight: 500; font-size: 1.2rem; line-height: 1.5; }
+.entry-cap { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; display: grid; gap: 0.35rem; padding: 1.5rem; color: #fff; }
+.entry-label { font-size: 0.8rem; letter-spacing: 0.14em; opacity: 0.85; }
+.entry strong { font-family: var(--db-font-display); font-style: italic; font-weight: 500; font-size: clamp(1.2rem, 1.8vw, 1.45rem); line-height: 1.45; }
+.entry-go { margin-top: 0.4rem; font-size: 0.85rem; letter-spacing: 0.06em; opacity: 0; transform: translateY(6px); transition: opacity 0.25s, transform 0.25s; }
+.entry:hover .entry-go, .entry:focus-visible .entry-go { opacity: 1; transform: none; }
 
-/* ── 更多功能 ── */
-.duo {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(1.25rem, 3vw, 2.5rem);
-  width: min(1180px, calc(100vw - 3rem));
-  margin: 0 auto;
-  padding: 0 0 clamp(3.5rem, 8vw, 6rem);
-}
-.duo article {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-  padding: clamp(1.25rem, 2.5vw, 2rem);
-  border-radius: var(--db-radius-card);
-  background: var(--db-card);
-  box-shadow: var(--db-shadow-soft);
-}
-.duo-copy p:not(.eyebrow) { margin: 0; line-height: 1.85; color: var(--db-text-soft); }
-.duo h2 { margin-bottom: 0.8rem; }
-.pano { flex: 1; min-height: 220px; border-radius: 12px; overflow: hidden; background: var(--db-accent-soft); }
-.pano img { display: block; height: 125%; width: auto; max-width: none; transform: translate(0, -8%); animation: pan 26s ease-in-out infinite alternate; }
-@keyframes pan { from { transform: translate(0, -8%); } to { transform: translate(-18%, -8%); } }
-
-/* ── 結尾 ── */
+/* ── 結尾：鋪回 Hero 的室內照，跟開頭首尾呼應 ── */
 .cta {
+  position: relative;
   display: grid;
   justify-items: center;
   gap: 0.4rem;
-  padding: clamp(3.5rem, 8vw, 6rem) 1.5rem;
+  padding: clamp(5rem, 12vw, 8rem) 1.5rem;
+  overflow: hidden;
   background: var(--db-ink);
   color: #fff;
   text-align: center;
 }
+.cta-bg { position: absolute; inset: 0; }
+.cta-bg img { width: 100%; height: 100%; object-fit: cover; opacity: 0.45; }
+.cta > :not(.cta-bg) { position: relative; }
+.cta h2, .cta p { text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45); }
+
+.site-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.5rem clamp(1.5rem, 7vw, 5.7rem);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--db-ink);
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 0.85rem;
+}
+.foot-brand img { display: block; height: 40px; filter: brightness(0) invert(1); opacity: 0.85; }
 .cta p { margin: 0 0 1.25rem; color: rgba(255, 255, 255, 0.82); }
 .cta h2 { margin-bottom: 0.4rem; }
 
 @media (max-width: 860px) {
-  .entries ul, .duo { grid-template-columns: 1fr; }
-  .pano { flex: none; min-height: 0; aspect-ratio: 16 / 9; }
+  .entries ul { grid-template-columns: 1fr; }
+  .entry-img { aspect-ratio: 16 / 10; }
+  .entry-go { opacity: 1; transform: none; }
   .hero-body { gap: 1.75rem; padding-bottom: 5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .start-btn { transition: background 0.18s; }
   .start-btn:hover { transform: none; }
-  .scroll-cue svg, .pano img { animation: none; }
+  .scroll-cue svg { animation: none; }
   .entry:hover .entry-img img { transform: none; }
   .hero-bg img, .hero-body, .entry-img { transform: none; transition: none; }
 }

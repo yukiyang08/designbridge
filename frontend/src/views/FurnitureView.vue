@@ -160,7 +160,7 @@ onMounted(() => {
     <header class="furniture-header">
       <h1>家具查詢 <span v-if="total && !error" class="count">{{ total.toLocaleString() }} 件</span></h1>
       <div class="selected-summary">
-        <RouterLink to="/cart" class="db-btn db-btn--sm cart-link">
+        <RouterLink to="/cart" class="db-btn db-btn--ghost db-btn--sm cart-link">
           <Icon icon="mdi:heart-outline" aria-hidden="true" /> 我的收藏（{{ selectedCount }}）
         </RouterLink>
       </div>
