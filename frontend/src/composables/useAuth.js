@@ -28,15 +28,23 @@ export async function getAccessToken() {
   return data.session?.access_token ?? null
 }
 
+// 登入前先跳提示（只開放受邀帳號）：記下登入後要回的頁面，由 LoginNotice 確認後才真的去 Google
+const loginNext = ref(null)
+
 export function useAuth() {
   return {
     user,
     ready,
-    signInWithGoogle: (next = '/account') =>
-      supabase?.auth.signInWithOAuth({
+    loginNext,
+    signInWithGoogle: (next = '/account') => { if (supabase) loginNext.value = next },
+    confirmSignIn: () => {
+      const next = loginNext.value || '/account'
+      loginNext.value = null
+      return supabase?.auth.signInWithOAuth({
         provider: 'google',
         options: { redirectTo: window.location.origin + next },
-      }),
+      })
+    },
     signOut: () => supabase?.auth.signOut(),
   }
 }

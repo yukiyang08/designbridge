@@ -11,7 +11,7 @@
  */
 import { ref, computed, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import renderImg from '@/assets/home/plan-render.jpg'
+import renderImg from '@/assets/home/plan-render.webp'
 
 // three.js 很大，捲到附近才下載
 const LayoutPreview3D = defineAsyncComponent(() => import('@/components/LayoutPreview3D.vue'))
@@ -182,7 +182,7 @@ onBeforeUnmount(() => { cycling = false; io?.disconnect(); io3d?.disconnect(); t
 
     <figure class="shot">
       <div class="frame" :class="{ stale: edited }">
-        <img :src="renderImg" alt="依這份平面圖生成的客廳成品圖" draggable="false" />
+        <img loading="lazy" decoding="async" :src="renderImg" alt="依這份平面圖生成的客廳成品圖" draggable="false" />
         <template v-if="!edited">
           <span
             v-for="f in LINKED" :key="f.id" class="hit" :class="{ hot: active === f.id, edge: f.box[0] + f.box[2] >= 98 }"

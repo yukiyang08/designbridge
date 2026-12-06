@@ -12,15 +12,16 @@ import FengshuiDemo from '@/components/home/FengshuiDemo.vue'
 import CompareSlider from '@/components/home/CompareSlider.vue'
 import StyleDial from '@/components/home/StyleDial.vue'
 import StyleDeck from '@/components/home/StyleDeck.vue'
+import EditShowcase from '@/components/home/EditShowcase.vue'
 import QuoteShowcase from '@/components/home/QuoteShowcase.vue'
 import PanoShowcase from '@/components/home/PanoShowcase.vue'
 import HomeSplash from '@/components/home/HomeSplash.vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import heroBg from '@/assets/figma/room-bg.png'
+import heroBg from '@/assets/figma/room-bg.webp'
 import logo from '@/assets/brand/logo.svg'
-import thumbPlan from '@/assets/figma/entry-plan.png'
-import thumbPhoto from '@/assets/figma/entry-photo.png'
-import thumbScratch from '@/assets/figma/entry-scratch.png'
+import thumbPlan from '@/assets/figma/entry-plan.webp'
+import thumbPhoto from '@/assets/figma/entry-photo.webp'
+import thumbScratch from '@/assets/figma/entry-scratch.webp'
 
 const router = useRouter()
 const start = () => router.push('/start')
@@ -85,7 +86,7 @@ function untrack(e) {
   <div class="home">
     <HomeSplash />
     <header class="hero" @pointermove="track($event, 2, 2)" @pointerleave="untrack">
-      <div class="hero-bg" aria-hidden="true"><img :src="heroBg" alt="" /></div>
+      <div class="hero-bg" aria-hidden="true"><img :src="heroBg" alt="" fetchpriority="high" /></div>
       <AppNav />
 
       <div class="hero-body">
@@ -137,6 +138,7 @@ function untrack(e) {
       <CompareSlider />
       <StyleDial />
       <StyleDeck />
+      <EditShowcase />
 
       <QuoteShowcase />
 
@@ -152,6 +154,7 @@ function untrack(e) {
 
     <footer class="site-foot">
       <RouterLink to="/" class="foot-brand" aria-label="DesignBridge 首頁"><img :src="logo" alt="DesignBridge" /></RouterLink>
+      <a class="foot-mail" href="mailto:movingforward0521@gmail.com">聯絡我們：movingforward0521@gmail.com</a>
       <small>© {{ new Date().getFullYear() }} DesignBridge</small>
     </footer>
   </div>
@@ -339,6 +342,9 @@ function untrack(e) {
   font-size: 0.85rem;
 }
 .foot-brand img { display: block; height: 40px; filter: brightness(0) invert(1); opacity: 0.85; }
+.foot-mail { color: inherit; text-decoration: none; transition: color 0.16s; }
+.foot-mail:hover { color: #fff; text-decoration: underline; }
+@media (max-width: 720px) { .site-foot { flex-wrap: wrap; justify-content: center; text-align: center; } }
 .cta p { margin: 0 0 1.25rem; color: rgba(255, 255, 255, 0.82); }
 .cta h2 { margin-bottom: 0.4rem; }
 

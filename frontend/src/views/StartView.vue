@@ -4,11 +4,11 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppNav from '@/components/shell/AppNav.vue'
 import { useDesignFlow } from '@/composables/useDesignFlow'
-import sceneBg from '@/assets/figma/room-bg.png'
-import thumbPlan from '@/assets/figma/entry-plan-3d.jpg'
-import planAuto from '@/assets/figma/entry-plan.png'   // CAD 工具自動生成的平面圖，就是這條路的產出
-import thumbPhoto from '@/assets/figma/entry-photo.png'
-import thumbScratch from '@/assets/figma/entry-scratch.png'
+import sceneBg from '@/assets/figma/room-bg.webp'
+import thumbPlan from '@/assets/figma/entry-plan-3d.webp'
+import planAuto from '@/assets/figma/entry-plan.webp'   // CAD 工具自動生成的平面圖，就是這條路的產出
+import thumbPhoto from '@/assets/figma/entry-photo.webp'
+import thumbScratch from '@/assets/figma/entry-scratch.webp'
 
 const route = useRoute()
 const router = useRouter()

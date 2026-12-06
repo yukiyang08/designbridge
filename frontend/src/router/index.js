@@ -47,7 +47,7 @@ router.beforeEach(to => (to.name === 'studio' && !hasDraft() ? { name: 'start' }
 
 // 需要登入的頁面：未登入就導去 Google 登入，登入後回到原頁（會整頁重載，所以守在 /start 而非 /studio）
 const AUTH_PAGES = ['start', 'account', 'designs', 'design', 'cart', 'invite', 'admin']
-router.beforeEach(async to => {
+router.beforeEach(async (to, from) => {
   if (!AUTH_PAGES.includes(to.name)) return true
   // 本機沒設定 Supabase 時不擋，否則會被導去一個無法完成的登入
   if (!authEnabled) return true
@@ -56,7 +56,7 @@ router.beforeEach(async to => {
   await ready
   if (!user.value) {
     signInWithGoogle(to.fullPath)
-    return false
+    return from.matched.length ? false : { name: 'home' }   // 直接開網址時沒有原頁可留，提示框疊在首頁上
   }
   if (to.name === 'account') return true
   // 只擋畫面；真正的權限在後端 get_user_id / require_admin。未開通的帳號一律留在個人專區看提示

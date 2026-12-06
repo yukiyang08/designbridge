@@ -41,7 +41,7 @@ def get_user_id(request: Request, authorization: Optional[str] = Header(None)) -
     """
     user = _get_user(request, authorization)
     if user and user_role(user) == "pending" and activate_if_allowed(user) == "pending":
-        raise HTTPException(status_code=403, detail="帳號尚未開通，請聯絡管理員")
+        raise HTTPException(status_code=403, detail="目前僅限受邀帳號：伺服器資源有限，暫時只開放受邀使用")
     usage.set_user(user.id if user else "")
     return user.id if user else ""
 

@@ -11,18 +11,18 @@
  */
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import original from '@/assets/home/demo-original.jpg'
-import dModern from '@/assets/home/demo-modern.jpg'
-import dIndustrial from '@/assets/home/demo-industrial.jpg'
-import dLuxury from '@/assets/home/demo-luxury.jpg'
-import dJapanese from '@/assets/home/demo-japanese.jpg'
-import dCountry from '@/assets/home/demo-country.jpg'
-import dNordic from '@/assets/home/demo-nordic.jpg'
-import dAmerican from '@/assets/home/demo-american.jpg'
-import dClassic from '@/assets/home/demo-classic.jpg'
+import original from '@/assets/home/demo-original.webp'
+import dModern from '@/assets/home/demo-modern.webp'
+import dIndustrial from '@/assets/home/demo-industrial.webp'
+import dLuxury from '@/assets/home/demo-luxury.webp'
+import dJapanese from '@/assets/home/demo-japanese.webp'
+import dCountry from '@/assets/home/demo-country.webp'
+import dNordic from '@/assets/home/demo-nordic.webp'
+import dAmerican from '@/assets/home/demo-american.webp'
+import dClassic from '@/assets/home/demo-classic.webp'
 
-const CARD = import.meta.glob('/src/assets/home/card-*.jpg', { eager: true, import: 'default' })
-const ci = (n) => CARD[`/src/assets/home/card-${n}.jpg`]
+const CARD = import.meta.glob('/src/assets/home/card-*.webp', { eager: true, import: 'default' })
+const ci = (n) => CARD[`/src/assets/home/card-${n}.webp`]
 const RENDER = { modern: dModern, industrial: dIndustrial, luxury: dLuxury, japanese: dJapanese, country: dCountry, nordic: dNordic, american: dAmerican, classic: dClassic }
 const STEPS = ['說出想法', '找到相近的風格', '一鍵套用到設計圖']
 
@@ -440,8 +440,8 @@ function startCount() {
       </div>
 
       <div ref="design" class="design">
-        <img class="d-base" :class="{ orig: baseImg === original }" :src="baseImg" alt="" draggable="false" />
-        <img v-if="nextImg" class="d-next" :src="nextImg" alt="" draggable="false" :style="{ clipPath: `inset(0 ${100 - wipe}% 0 0)` }" />
+        <img loading="lazy" decoding="async" class="d-base" :class="{ orig: baseImg === original }" :src="baseImg" alt="" draggable="false" />
+        <img loading="lazy" decoding="async" v-if="nextImg" class="d-next" :src="nextImg" alt="" draggable="false" :style="{ clipPath: `inset(0 ${100 - wipe}% 0 0)` }" />
         <i class="scan" :style="{ left: wipe + '%', opacity: scanning ? 1 : 0 }"></i>
         <span class="chip tl">{{ baseImg === original ? '你的設計圖・原圖' : '你的設計圖' }}</span>
         <span v-if="appliedName" class="chip br">已套用：{{ appliedName }}</span>

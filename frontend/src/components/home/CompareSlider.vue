@@ -6,9 +6,9 @@
  */
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import before from '@/assets/home/before-living.jpg'
-import industrial from '@/assets/home/after-industrial.jpg'
-import luxury from '@/assets/home/after-luxury.jpg'
+import before from '@/assets/home/before-living.webp'
+import industrial from '@/assets/home/after-industrial.webp'
+import luxury from '@/assets/home/after-luxury.webp'
 
 const AFTERS = [
   { id: 'industrial', name: '工業風', img: industrial },
@@ -92,9 +92,9 @@ onBeforeUnmount(() => { stopHint(); io?.disconnect() })
       @pointerup="up"
       @pointercancel="up"
     >
-      <img class="layer" :src="before" alt="" draggable="false" />
+      <img loading="lazy" decoding="async" class="layer" :src="before" alt="" draggable="false" />
       <div class="after" :style="{ clipPath: `inset(0 0 0 ${pos}%)` }">
-        <img
+        <img loading="lazy" decoding="async"
           v-for="(a, i) in AFTERS"
           :key="a.id"
           class="layer"

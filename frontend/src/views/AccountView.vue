@@ -12,7 +12,7 @@ import { useAuth } from '@/composables/useAuth'
 import { useMe } from '@/composables/useMe'
 import AppNav from '@/components/shell/AppNav.vue'
 import { useFurnitureSelection } from '@/composables/useFurnitureSelection'
-import sceneBg from '@/assets/figma/room-bg.png'
+import sceneBg from '@/assets/figma/room-bg.webp'
 
 const { selectedCount } = useFurnitureSelection()
 const { user, signOut } = useAuth()
@@ -41,10 +41,11 @@ const SECTIONS = [
           <span v-if="user?.user_metadata?.name">（{{ user.email }}）</span>
           · <a href="#" @click.prevent="signOut">登出</a>
         </p>
-        <p v-if="me" class="lead credits">
-          {{ me.role === 'admin' ? '管理員（生圖不扣點）'
-            : me.role === 'pending' ? '帳號尚未開通，請聯絡管理員把你加入名單。'
-            : `剩餘生圖點數：${me.credits} 點` }}
+        <p v-if="me?.role === 'pending'" class="lead credits">
+          目前僅限受邀帳號：伺服器資源有限，暫時只開放受邀使用。
+        </p>
+        <p v-else-if="me" class="lead credits">
+          {{ me.role === 'admin' ? '管理員（生圖不扣點）' : `剩餘生圖點數：${me.credits} 點` }}
         </p>
 
         <div class="cards">

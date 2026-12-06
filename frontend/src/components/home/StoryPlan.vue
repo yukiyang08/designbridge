@@ -6,7 +6,7 @@
  */
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useScrollProgress, seg, prefersReducedMotion } from '@/composables/useScrollProgress'
-import renderImg from '@/assets/home/modern.jpg'
+import renderImg from '@/assets/home/modern.webp'
 import cadSvg from '@/assets/home/cad-plan.svg?raw'
 
 const PlanRise3D = defineAsyncComponent(() => import('./PlanRise3D.vue'))

@@ -471,6 +471,21 @@ def accept_invite(token: str, user_id: str = Depends(get_user_id)):
     return {"project_id": p[0]["id"], "title": p[0]["title"]}
 
 
+def _shared_furniture(q: Optional[dict]) -> list:
+    """報價只留使用者目前選的那件商品；候選、相似度等內部資料不外流。"""
+    out = []
+    picks = (q or {}).get("selected_indices") or {}
+    for i, item in enumerate((q or {}).get("furniture_list") or []):
+        cands = item.get("candidates") or []
+        pick = picks.get(str(i), picks.get(i, 0)) if isinstance(picks, dict) else 0
+        c = cands[pick] if isinstance(pick, int) and 0 <= pick < len(cands) else (cands[0] if cands else None)
+        if c:
+            out.append({"label": item.get("detected_name"), "name": c.get("name"), "price": c.get("price") or 0,
+                        "image_url": c.get("product_image_url") or "", "url": c.get("purchase_url") or "",
+                        "used": c.get("source") == "secondhand"})
+    return out
+
+
 @router.get("/api/shared/{token}")
 def get_shared(token: str):
     """唯讀分享頁：不用登入，只給標題與各空間目前那一版的圖與描述。"""
@@ -485,6 +500,9 @@ def get_shared(token: str):
         if r:
             spaces.append({"name": s.get("space_name"), "image_url": r.get("generated_image_url"),
                            "floor_plan_url": r.get("floor_plan_url"),
+                           "source_photo_url": r.get("source_photo_url"), "style_ref_url": r.get("style_ref_url"),
+                           "dims": s.get("dims") or r.get("space_dims"),
+                           "furniture": _shared_furniture(r.get("quotation")),
                            "prompt": r.get("text_prompt"), "pano_url": s.get("pano_url"),
                            "style": (r.get("style_params") or {}).get("style_profile_name")})
     # 整層平面圖給 SVG 原文，前端用 <img> 的 data URI 顯示（不會執行 SVG 內的腳本）

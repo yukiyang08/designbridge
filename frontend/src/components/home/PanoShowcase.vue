@@ -4,7 +4,7 @@
  * 環景圖是系統實際生成過的一張；three.js 很大，捲到附近才載入。
  */
 import { ref, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
-import pano from '@/assets/home/pano-living.jpg'
+import pano from '@/assets/home/pano-living.webp'
 
 const PanoramaViewer = defineAsyncComponent(() => import('@/components/PanoramaViewer.vue'))
 
@@ -29,7 +29,7 @@ onBeforeUnmount(() => io?.disconnect())
     </header>
 
     <div class="viewer">
-      <img :src="pano" alt="" class="poster" />
+      <img loading="lazy" decoding="async" :src="pano" alt="" class="poster" />
       <PanoramaViewer v-if="near" class="pv" :image-url="pano" scroll-friendly :start-yaw="100" />
     </div>
   </section>

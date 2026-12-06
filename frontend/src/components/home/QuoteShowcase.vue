@@ -7,13 +7,13 @@
  */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import room from '@/assets/home/demo-nordic.jpg'
+import room from '@/assets/home/demo-nordic.webp'
 import outlines from '@/assets/home/qs-outlines.json'
-import sofa from '@/assets/home/qs-sofa.jpg'
-import table from '@/assets/home/qs-table.jpg'
-import tv from '@/assets/home/qs-tv.jpg'
-import chair from '@/assets/home/qs-chair.jpg'
-import stool from '@/assets/home/qs-stool.jpg'
+import sofa from '@/assets/home/qs-sofa.webp'
+import table from '@/assets/home/qs-table.webp'
+import tv from '@/assets/home/qs-tv.webp'
+import chair from '@/assets/home/qs-chair.webp'
+import stool from '@/assets/home/qs-stool.webp'
 
 // 由左到右排，跟掃描方向一致。at：價格標籤指著的那一點（0~1）；side：標籤放在那一點的哪一邊
 // 輪廓用圖片的像素座標畫：0~1 座標配 pathLength 的虛線動畫在縮放時會變成點點
@@ -78,7 +78,7 @@ const pos = (it) => ({ left: `${it.at[0] * 100}%`, top: `${it.at[1] * 100}%` })
 
     <div class="stage" :class="{ done }" @mouseleave="hovered = -1">
       <div class="shot">
-        <img :src="room" alt="北歐風客廳的設計圖" />
+        <img loading="lazy" decoding="async" :src="room" alt="北歐風客廳的設計圖" />
         <span v-if="scanning" class="scan" aria-hidden="true"></span>
 
         <svg class="outlines" :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" aria-hidden="true">

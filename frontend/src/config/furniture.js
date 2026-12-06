@@ -78,14 +78,14 @@ export const ROOM_OPTIONS = [
 const ROOM_ICONS = {
   dining: 'mdi:silverware-fork-knife', living_room: 'mdi:sofa', bedroom: 'mdi:bed-king', kitchen: 'mdi:stove', study: 'mdi:desk', dining_room: 'mdi:silverware-fork-knife', bathroom: 'mdi:shower', balcony: 'mdi:flower-outline',
 }
-import livingRoomPhoto from '@/assets/rooms/living_room.jpg'
-import bedroomPhoto from '@/assets/rooms/bedroom.jpg'
-import kitchenPhoto from '@/assets/rooms/kitchen.jpg'
-import studyPhoto from '@/assets/rooms/study.jpg'
-import livingDiningPhoto from '@/assets/rooms/living_dining.jpg'
-import bathroomPhoto from '@/assets/rooms/bathroom.jpg'
-import balconyPhoto from '@/assets/rooms/balcony.jpg'
-import diningPhoto from '@/assets/rooms/dining.jpg'
+import livingRoomPhoto from '@/assets/rooms/living_room.webp'
+import bedroomPhoto from '@/assets/rooms/bedroom.webp'
+import kitchenPhoto from '@/assets/rooms/kitchen.webp'
+import studyPhoto from '@/assets/rooms/study.webp'
+import livingDiningPhoto from '@/assets/rooms/living_dining.webp'
+import bathroomPhoto from '@/assets/rooms/bathroom.webp'
+import balconyPhoto from '@/assets/rooms/balcony.webp'
+import diningPhoto from '@/assets/rooms/dining.webp'
 
 // 空間類型卡片的實景照；自訂房型沒有照片，卡片退回圖示
 const ROOM_PHOTOS = {
