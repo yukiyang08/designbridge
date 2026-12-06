@@ -1,15 +1,10 @@
 <script setup>
-/** 登入前的提示：只開放受邀帳號，沒受邀的人導去看範例作品。用原生 dialog，Esc 與焦點鎖定不用自己做。 */
+/** 登入前的提示：只開放受邀帳號。用原生 dialog，Esc 與焦點鎖定不用自己做。 */
 import { ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { useAuth } from '@/composables/useAuth'
 
-// ponytail: 範例作品先連首頁；有固定的展示分享連結後改成 /s/<token>
-const EXAMPLE_URL = '/#features'
-
 const { loginNext, confirmSignIn } = useAuth()
-const router = useRouter()
 const dlg = ref(null)
 
 watch(loginNext, v => {
@@ -18,10 +13,6 @@ watch(loginNext, v => {
 })
 
 const close = () => { loginNext.value = null }
-function seeExamples() {
-  close()
-  router.push(EXAMPLE_URL)
-}
 </script>
 
 <template>
@@ -34,7 +25,6 @@ function seeExamples() {
         <button type="button" class="db-btn" @click="confirmSignIn">
           <Icon icon="mdi:google" aria-hidden="true" />用受邀帳號登入
         </button>
-        <button type="button" class="db-btn db-btn--ghost" @click="seeExamples">先看範例作品 →</button>
       </div>
       <button type="button" class="x" aria-label="關閉" @click="close"><Icon icon="mdi:close" aria-hidden="true" /></button>
     </div>

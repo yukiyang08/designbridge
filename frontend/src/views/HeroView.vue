@@ -154,6 +154,7 @@ function untrack(e) {
 
     <footer class="site-foot">
       <RouterLink to="/" class="foot-brand" aria-label="DesignBridge 首頁"><img :src="logo" alt="DesignBridge" /></RouterLink>
+      <a class="foot-mail" href="mailto:movingforward0521@gmail.com">聯絡我們：movingforward0521@gmail.com</a>
       <small>© {{ new Date().getFullYear() }} DesignBridge</small>
     </footer>
   </div>
@@ -341,6 +342,9 @@ function untrack(e) {
   font-size: 0.85rem;
 }
 .foot-brand img { display: block; height: 40px; filter: brightness(0) invert(1); opacity: 0.85; }
+.foot-mail { color: inherit; text-decoration: none; transition: color 0.16s; }
+.foot-mail:hover { color: #fff; text-decoration: underline; }
+@media (max-width: 720px) { .site-foot { flex-wrap: wrap; justify-content: center; text-align: center; } }
 .cta p { margin: 0 0 1.25rem; color: rgba(255, 255, 255, 0.82); }
 .cta h2 { margin-bottom: 0.4rem; }
 
