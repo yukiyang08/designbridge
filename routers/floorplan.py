@@ -38,6 +38,8 @@ class PhotoMoveRequest(BaseModel):
     detected: List[dict] = Field(max_length=200)     # /api/photo-layout 偵測到的家具（含 image_box）
     baseline: List[dict] = Field(max_length=200)     # 編輯前的佈局
     placements: List[dict] = Field(max_length=200)   # 使用者調整後的佈局
+    room_w: Optional[float] = Field(default=None, gt=0, le=50)   # 平面圖的房間尺寸（公尺），位移換算成公尺用
+    room_d: Optional[float] = Field(default=None, gt=0, le=50)
 
 
 class RoomProgramRequest(BaseModel):
@@ -55,6 +57,40 @@ class RoomProgramRequest(BaseModel):
 
 
 
+def _layout_requirement(
+    room_type: str, width: float, depth: float, furniture: List[str], text: str,
+    fengshui_rules: List[str], doors: Optional[List[dict]], windows: Optional[List[dict]],
+    immutable_regions: Optional[List[dict]] = None,
+) -> dict:
+    """排版 AI 的 structured_requirement。"""
+    from designbridge.layout.special_constraints import enrich_requirement
+
+    req: dict = {
+        "user_description_raw": text,
+        "design_description": text,
+        "meta": {"room_type": room_type, "design_goal": "new_layout", "user_experience_level": "general"},
+        "space_info": {
+            "estimated_size": {"width": width, "height": 2.8, "depth": depth},
+            "windows": windows or [{"x": 0.5, "y": 0.0, "w": 0.2, "h": 0.02}],
+            "doors": doors or [{"x": 0.5, "y": 1.0, "w": 0.1, "h": 0.02}],
+        },
+        "style_preferences": {
+            "primary_style": "", "secondary_style": None,
+            "color_palette": [], "material_preferences": [],
+            "style_strength": 0.7, "reference_images": [],
+        },
+        "layout_constraints": {
+            "must_keep": [],
+            "must_add": [f.lower().replace(" ", "_") for f in furniture],
+            "must_remove": [],
+            "immutable_regions": immutable_regions or [],
+            "functional_zones": [],
+        },
+        "priority_weights": {"layout_rationality": 0.6, "style_consistency": 0.2, "user_preference": 0.2},
+    }
+    return enrich_requirement(req, fengshui_rules) if fengshui_rules else req
+
+
 @router.post("/api/generate-layout")
 def generate_layout(request: LayoutRequest, user_id: str = Depends(get_user_id)):
     """Step 1: 根據坪數、家具清單生成 2D 平面配置圖。"""
@@ -63,7 +99,6 @@ def generate_layout(request: LayoutRequest, user_id: str = Depends(get_user_id))
 
     try:
         from designbridge.layout.layout_agent import run_layout_agent
-        from designbridge.layout.special_constraints import enrich_requirement
 
         if request.room_w and request.room_d:
             width, depth = round(request.room_w, 1), round(request.room_d, 1)
@@ -72,44 +107,10 @@ def generate_layout(request: LayoutRequest, user_id: str = Depends(get_user_id))
             width = round(math.sqrt(total_m2 * 5 / 4), 1)
             depth = round(math.sqrt(total_m2 * 4 / 5), 1)
 
-        furniture_list = [f.lower().replace(" ", "_") for f in request.furniture_list]
-
-        structured_requirement: dict = {
-            "user_description_raw": request.text_prompt,
-            "design_description": request.text_prompt,
-            "meta": {
-                "room_type": request.room_type,
-                "design_goal": "new_layout",
-                "user_experience_level": "general",
-            },
-            "space_info": {
-                "estimated_size": {"width": width, "height": 2.8, "depth": depth},
-                "windows": request.windows or [{"x": 0.5, "y": 0.0, "w": 0.2, "h": 0.02}],
-                "doors": request.doors or [{"x": 0.5, "y": 1.0, "w": 0.1, "h": 0.02}],
-            },
-            "style_preferences": {
-                "primary_style": "", "secondary_style": None,
-                "color_palette": [], "material_preferences": [],
-                "style_strength": 0.7, "reference_images": [],
-            },
-            "layout_constraints": {
-                "must_keep": [],
-                "must_add": furniture_list,
-                "must_remove": [],
-                "immutable_regions": [],
-                "functional_zones": [],
-            },
-            "priority_weights": {
-                "layout_rationality": 0.6,
-                "style_consistency": 0.2,
-                "user_preference": 0.2,
-            },
-        }
-
-        if request.fengshui_rules:
-            structured_requirement = enrich_requirement(
-                structured_requirement, request.fengshui_rules
-            )
+        structured_requirement = _layout_requirement(
+            request.room_type, width, depth, request.furniture_list, request.text_prompt,
+            request.fengshui_rules, request.doors, request.windows,
+        )
 
         task_id = str(_uuid.uuid4())
         from designbridge.core.timing import log_stage
@@ -460,9 +461,29 @@ def photo_layout(request: PhotoLayoutRequest, user_id: str = Depends(get_user_id
     if not plan:
         raise HTTPException(status_code=422, detail="無法從照片辨識出房間配置，請換一張較完整的照片")
 
+    # 家具位置改用照片地板幾何量（跟之後搬家具換算用同一套），解不出地板就沿用 Gemini 的估計
+    placements = plan["placements"]
+    vf = vision.get("vision_features") or {}
+    anchored = False
+    if all(vf.get(k) for k in ("depth", "segmentation", "segmentation_meta")):
+        try:
+            from designbridge.core.config import Config
+            from designbridge.layout.photo_geometry import resolve_floor_geometry
+            from designbridge.layout.photo_move import anchor_to_photo
+
+            geom = resolve_floor_geometry(
+                vf["depth"], vf["segmentation"], vf["segmentation_meta"], eye_height=Config.LAYOUT_CAMERA_EYE_HEIGHT,
+            )
+            if geom is not None:
+                placements = anchor_to_photo(placements, geom)
+                anchored = any(p.get("anchored") for p in placements)
+        except Exception as e:  # noqa: BLE001
+            print(f"[photo_layout] 地板幾何換算失敗，沿用 Gemini 估計：{e}")
+
     scene_graph = {
         "source": "photo",
-        "furniture_placements": plan["placements"],
+        "furniture_placements": placements,
+        "geometry_anchored": anchored,
         "room_w": plan["room_w"],
         "room_d": plan["room_d"],
         "room_type": plan["room_type"],
@@ -478,6 +499,189 @@ def photo_layout(request: PhotoLayoutRequest, user_id: str = Depends(get_user_id
     }
 
 
+class PhotoRelayoutRequest(BaseModel):
+    photo_path: str
+    detected: List[dict] = Field(max_length=200)     # /api/photo-layout 偵測到的家具（含 image_box）
+    baseline: List[dict] = Field(max_length=200)     # 照片原本的擺法
+    room_w: float = Field(gt=0, le=50)
+    room_d: float = Field(gt=0, le=50)
+    room_type: str = "bedroom"
+    text_prompt: str = ""
+    fengshui_rules: List[str] = []
+    doors: Optional[List[dict]] = None
+    windows: Optional[List[dict]] = None
+
+
+@router.post("/api/photo-relayout")
+def photo_relayout(request: PhotoRelayoutRequest, user_id: str = Depends(get_user_id)):
+    """照片入口「AI 自動規劃」：同一組家具交給排版 AI，套回照片家具後保證不重疊、不擋門、盡量留在照片看得到的地方。
+    被照片邊緣切到的家具搬不動，當成固定障礙物告訴排版 AI，結果也不會有家具被排進它的位置。"""
+    import uuid as _uuid
+
+    from designbridge.core.config import Config
+    from designbridge.layout.fengshui_audit import audit_layout
+    from designbridge.layout.layout_agent import run_layout_agent
+    from designbridge.layout.photo_move import edge_cut, fit_into_view
+    from designbridge.layout.photo_relayout import (
+        FUNCTIONAL_HINT, door_keepouts, merge_agent_layout, overlapping_pairs, resolve_overlaps,
+    )
+
+    _require_artifact_file(request.photo_path, 404, user_id)
+    W, D = request.room_w, request.room_d
+    base = request.baseline
+    boxes = {str(p.get("id")): p.get("image_box") for p in request.detected}
+    fixed = {str(p["id"]) for p in base if edge_cut(boxes.get(str(p["id"])))}
+    movable = [p for p in base if str(p["id"]) not in fixed]
+    if not movable:
+        raise HTTPException(status_code=422, detail="照片裡的家具都只拍到一部分，沒有可以重新規劃的家具")
+
+    fixed_items = [p for p in base if str(p["id"]) in fixed]
+    text = (request.text_prompt or "").strip() or "重新規劃動線，讓走道順暢、家具擺在好用的位置"
+    if fixed_items:
+        text += "\n以下家具固定在原位不能動，請避開：" + "、".join(
+            f"{p['type']}（x={p['x']:.2f}, y={p['y']:.2f}, w={p['w']:.2f}, h={p['h']:.2f}）" for p in fixed_items
+        )
+    requirement = _layout_requirement(
+        request.room_type, W, D, [p["type"] for p in movable], text + "\n" + FUNCTIONAL_HINT,
+        request.fengshui_rules, request.doors, request.windows,
+        immutable_regions=[{k: p[k] for k in ("x", "y", "w", "h")} for p in fixed_items],
+    )
+    task_id = str(_uuid.uuid4())
+    agent = (run_layout_agent(requirement, task_id).get("scene_graph") or {}).get("furniture_placements") or []
+    if not agent:
+        raise HTTPException(status_code=502, detail="排版 AI 沒有排出任何家具")
+    merged = merge_agent_layout(base, agent, fixed)
+
+    # 排到照片拍不到的家具往原位拉回；解不出照片地板時跳過這步
+    pulled: list[str] = []
+    visible = None
+    try:
+        from PIL import Image
+
+        from designbridge.core.nodes import visual_preprocessing_local
+        from designbridge.layout.photo_geometry import resolve_floor_geometry
+        from designbridge.layout.photo_move import _box_px, _visible, moved_box
+
+        vf = visual_preprocessing_local(
+            {"user_input": {"initial_image": request.photo_path}, "task_id": task_id}
+        ).get("vision_features") or {}
+        geom = None
+        if all(vf.get(k) for k in ("depth", "segmentation", "segmentation_meta")):
+            geom = resolve_floor_geometry(
+                vf["depth"], vf["segmentation"], vf["segmentation_meta"], eye_height=Config.LAYOUT_CAMERA_EYE_HEIGHT,
+            )
+        if geom is not None:
+            with Image.open(request.photo_path) as im:
+                size = im.size
+            merged, pulled = fit_into_view(geom, request.detected, base, merged, (W, D), size, Config.PHOTO_MOVE_HFOV)
+            base_by = {str(p["id"]): p for p in base}
+            scale = (size[0] / geom.image_size[0], size[1] / geom.image_size[1])
+
+            def visible(p: dict) -> bool:
+                pid, box = str(p["id"]), boxes.get(str(p["id"]))
+                if not box or pid not in base_by:
+                    return True
+                return _visible(moved_box(geom, base_by[pid], p, _box_px(box, size), scale, (W, D), Config.PHOTO_MOVE_HFOV)[0], size) >= 0.7
+    except Exception as e:  # noqa: BLE001  幾何失敗不擋重排
+        print(f"[photo_relayout] 照片幾何換算失敗，略過拉回畫面：{e}")
+
+    final, nudged = resolve_overlaps(merged, fixed, door_keepouts(request.doors or [], W, D), prefer=visible)
+    report = audit_layout(final, W, D, request.room_type, request.doors, request.windows, rules=request.fengshui_rules)
+    return {
+        "placements": final,
+        "pulled": pulled,
+        "locked": sorted(fixed),
+        "nudged": nudged,
+        "overlaps": overlapping_pairs(final),
+        "audit": report,
+    }
+
+
+@router.post("/api/photo-fit-view")
+def photo_fit_view(request: PhotoMoveRequest, user_id: str = Depends(get_user_id)):
+    """自動重排後呼叫：搬到照片拍不到位置的家具往原位拉回，停在看得到的地方。不花錢，只做幾何換算。"""
+    from PIL import Image
+
+    from designbridge.core.config import Config
+    from designbridge.core.nodes import visual_preprocessing_local
+    from designbridge.layout.photo_geometry import resolve_floor_geometry
+    from designbridge.layout.photo_move import fit_into_view
+
+    _require_artifact_file(request.photo_path, 404, user_id)
+    if not (request.room_w and request.room_d):
+        return {"placements": request.placements, "pulled": []}
+    vf = visual_preprocessing_local(
+        {"user_input": {"initial_image": request.photo_path}, "task_id": "fit_view"}
+    ).get("vision_features") or {}
+    geom = None
+    if all(vf.get(k) for k in ("depth", "segmentation", "segmentation_meta")):
+        geom = resolve_floor_geometry(
+            vf["depth"], vf["segmentation"], vf["segmentation_meta"], eye_height=Config.LAYOUT_CAMERA_EYE_HEIGHT,
+        )
+    if geom is None:
+        return {"placements": request.placements, "pulled": []}
+    with Image.open(request.photo_path) as im:
+        size = im.size
+    placements, pulled = fit_into_view(
+        geom, request.detected, request.baseline, request.placements,
+        (request.room_w, request.room_d), size, Config.PHOTO_MOVE_HFOV,
+    )
+    return {"placements": placements, "pulled": pulled}
+
+
+def photo_move_inpaint(vf: dict, geom, task_id: str):
+    """照片搬家具的 inpaint：補洞先 LaMa（不會畫出新家具），再以空房深度低強度重畫補回紋理；新加家具用 FLUX Fill。"""
+    from designbridge.core.config import Config
+    from designbridge.render.inpaint import run_fal_inpainting, run_lama_inpainting
+
+    empty_depth: list[str | None] = []
+
+    def _empty_depth() -> str | None:
+        if not empty_depth:
+            path = None
+            try:
+                from PIL import Image as _Image
+                import numpy as _np
+
+                from designbridge.layout.photo_geometry import build_empty_room_disparity
+                disp, _, _ = build_empty_room_disparity(vf["depth"], vf["segmentation"], vf["segmentation_meta"], geom)
+                path = str(Path(Config.ARTIFACTS_DIR) / "render" / f"{task_id}_empty_depth.png")
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                _Image.fromarray(_np.clip(disp, 0, 255).astype(_np.uint8)).save(path)
+            except Exception as e:  # noqa: BLE001
+                print(f"[photo_move] 空房深度失敗，只用 LaMa：{e}")
+            empty_depth.append(path)
+        return empty_depth[0]
+
+    def inpaint(src, mask, prompt, out):
+        if not prompt.startswith("empty floor"):
+            return run_fal_inpainting(src, mask, prompt, out, num_steps=40)
+        if not run_lama_inpainting(src, mask, out):
+            return run_fal_inpainting(src, mask, prompt, out, num_steps=40)
+        strength = Config.PHOTO_MOVE_FILL_REFINE_STRENGTH
+        depth = _empty_depth() if strength > 0 and Config.FAL_KEY else None
+        if not depth:
+            return True
+        from PIL import Image as _Image
+
+        from designbridge.render.render_backends import _render_inpaint_depth_fal
+        mask_path = Path(out).with_name(Path(out).stem + "_refine_mask.png")
+        mask.save(mask_path)
+        refined = Path(out).with_name(Path(out).stem + "_refined.png")
+        size = _Image.open(out).size
+        if _render_inpaint_depth_fal(
+            prompt, str(out), str(mask_path), depth, refined,
+            strength=strength, depth_conditioning_scale=0.3, output_size=size,
+        ):
+            # 只取遮罩內：遮罩外經 VAE 編解碼會糊一點
+            base = _Image.open(out).convert("RGB")
+            base.paste(_Image.open(refined).convert("RGB").resize(size), (0, 0), mask.convert("L").resize(size))
+            base.save(out)
+        return True
+
+    return inpaint
+
+
 @router.post("/api/photo-move")
 def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit)):
     """在原圖上搬家具：挖掉舊位置、補背景、把同一件家具貼到新位置，房間其他部分不重新生成。"""
@@ -485,8 +689,8 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
     from designbridge.core.nodes import visual_preprocessing_local
     from designbridge.layout.camera_projection import furniture_height
     from designbridge.layout.photo_geometry import resolve_floor_geometry
-    from designbridge.layout.photo_move import move_furniture_in_photo
-    from designbridge.render.inpaint import run_fal_inpainting, run_lama_inpainting, sam2_mask_from_box
+    from designbridge.layout.photo_move import lock_cut_items, move_furniture_in_photo
+    from designbridge.render.inpaint import sam2_mask_from_box
 
     _require_artifact_file(request.photo_path, 404, user_id)
     _require_artifact_file(request.image_path, 404, user_id)
@@ -502,26 +706,39 @@ def photo_move(request: PhotoMoveRequest, user_id: str = Depends(charge_credit))
     if geom is None:
         raise HTTPException(status_code=422, detail="這張照片看不出地板範圍，無法在原圖上搬動家具")
 
-    def inpaint(src, mask, prompt, out):
-        # 補洞（挖掉家具）用 LaMa：純背景重建，FLUX Fill 常在洞裡畫出新家具；新加家具才用 FLUX Fill
-        if prompt.startswith("empty floor"):
-            return run_lama_inpainting(src, mask, out) or run_fal_inpainting(src, mask, prompt, out, num_steps=40)
-        return run_fal_inpainting(src, mask, prompt, out, num_steps=40)
+    inpaint = photo_move_inpaint(vf, geom, task_id)
 
+    room = (request.room_w, request.room_d) if request.room_w and request.room_d else None
+    placements, locked = lock_cut_items(request.detected, request.baseline, request.placements)
+    res = None
+    if Config.PHOTO_MOVE_MODE == "regen" and room:
+        from designbridge.layout.photo_regen import regen_layout
+        try:
+            res = regen_layout(
+                request.image_path, geom, request.detected, request.baseline, placements, room,
+                Path("artifacts/render"), task_id, segment=sam2_mask_from_box, hfov_deg=Config.PHOTO_MOVE_HFOV,
+                candidates=Config.PHOTO_REGEN_CANDIDATES, added_inpaint=inpaint, height_of=furniture_height,
+            )
+        except Exception as e:  # noqa: BLE001  生成版任何一步失敗都退回剪貼版
+            print(f"[photo_move] 生成版失敗，改用剪貼：{type(e).__name__}: {e}")
+            res = None
     try:
-        res = move_furniture_in_photo(
-            request.image_path, geom, request.detected, request.baseline, request.placements,
+        res = res or move_furniture_in_photo(
+            request.image_path, geom, request.detected, request.baseline, placements,
             Path("artifacts/render"), task_id,
             inpaint=inpaint, segment=sam2_mask_from_box, height_of=furniture_height,
+            room=room, hfov_deg=Config.PHOTO_MOVE_HFOV,
         )
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e))
     if not res["image_path"]:
-        raise HTTPException(status_code=400, detail="家具位置沒有變動")
+        raise HTTPException(status_code=400, detail="家具位置沒有變動" + ("（被照片邊緣切到、只拍到一部分的家具不能搬）" if locked else ""))
     return {
         "status": "success",
         "task_id": task_id,
         "generated_image_path": res["image_path"],
         "generated_image_url": _artifact_url(res["image_path"]),
-        **{k: res[k] for k in ("moved", "removed", "added", "pasted")},
+        **{k: res[k] for k in ("moved", "turned", "removed", "added", "pasted")},
+        "out_of_view": res.get("out_of_view") or [],
+        "locked": locked,
     }

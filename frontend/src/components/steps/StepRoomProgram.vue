@@ -23,6 +23,7 @@ import { Icon } from '@iconify/vue'
 import { roomPhoto, roomIcon } from '@/config/furniture'
 import RoomPickerCad from '@/components/RoomPickerCad.vue'
 import ModeBackButton from '@/components/shell/ModeBackButton.vue'
+import { mediaUrl } from '@/config/api'
 
 const {
   cadCounts, cadTotalPing, cadRoomW, cadRoomD, cadExtraRooms, loading, submitRoomProgram, fetchRoomPlan, startFlow,
@@ -33,6 +34,9 @@ const {
 // 有一間做到一半（還沒渲染完）：這時選別間會被擋，把原因和出口直接擺在畫面上
 // 整層資料來自上傳的平面圖（不是房型設定產生的）
 const isUploaded = computed(() => cadPlanResult.value?.source === 'upload')
+// 辨識常有誤差，讓使用者切回上傳原圖對照；用 plan 裡的 image_path，uploadedPlanUrl 選房後會變成裁切圖
+const originalUrl = computed(() => isUploaded.value && cadPlanResult.value?.image_path ? mediaUrl(cadPlanResult.value.image_path) : '')
+const showOriginal = ref(false)
 
 // 上傳平面圖的總坪數校正：尺寸是從圖上標註或假設換算的，使用者知道實際坪數就能改。
 // 已經開始設計房間後不開放，房間尺寸變了會對不上進度。
@@ -362,7 +366,6 @@ const nextRoom = computed(() => pendingRoom.value ? null :
           <div class="plan-head-text">
           <h3 class="plan-title">點一間房，開始設計</h3>
           <p v-if="doneCount" class="plan-sub">已完成 {{ doneCount }} / {{ rooms.length }} 間。</p>
-          <p v-else-if="suggestedId" class="plan-sub">建議從客廳開始，它的風格會沿用到其他房間。</p>
           <p v-for="w in (isUploaded && cadPlanResult.warnings) || []" :key="w" class="plan-sub plan-warn">{{ w }}</p>
           <p v-if="pingLooksWrong" class="plan-sub plan-warn" role="alert">
             {{ rooms.length }} 間房總共只有 {{ cadPlanResult.total_ping }} 坪，平均每間不到 1 坪，總坪數可能填錯了，請在下面改成整戶的實際坪數。
@@ -437,8 +440,14 @@ const nextRoom = computed(() => pendingRoom.value ? null :
         </div>
 
         <!-- 設定過期時整塊停用（inert），免得在舊的平面圖上開始設計 -->
+        <div v-if="originalUrl" class="mode-toggle plan-view-toggle" role="group" aria-label="平面圖顯示">
+          <button type="button" :class="{ active: !showOriginal }" :aria-pressed="!showOriginal" @click="showOriginal = false">辨識結果</button>
+          <button type="button" :class="{ active: showOriginal }" :aria-pressed="showOriginal" @click="showOriginal = true">上傳原圖</button>
+        </div>
         <div class="plan-body" :class="{ 'is-refreshing': refreshing }" :inert="dirty">
+          <img v-if="originalUrl && showOriginal" :src="originalUrl" alt="上傳的原始平面圖" class="original-plan" />
           <RoomPickerCad
+            v-else
             :show-hint="false"
             :suggested-id="nextRoom?.id"
             :svg-markup="cadPlanSvg"
@@ -544,6 +553,19 @@ const nextRoom = computed(() => pendingRoom.value ? null :
 .mode-toggle button:not(.active):hover { background: var(--db-chip-soft); color: var(--db-text); }
 .mode-toggle button:disabled { opacity: 0.5; cursor: not-allowed; }
 .mode-toggle button.active { background: var(--db-accent); color: var(--db-on-accent); cursor: default; }
+
+.plan-view-toggle { width: max-content; margin-bottom: 0.75rem; }
+.original-plan {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--db-radius-card);
+  background: #fff;
+}
+@media (min-width: 961px) {
+  /* 設定欄比畫面高時在欄內捲動，底部才不會被固定的操作列蓋住 */
+  .setup { max-height: calc(100dvh - 15rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #d6d0c4 transparent; }
+}
 
 .setup-body { display: flex; flex-direction: column; gap: 1rem; }
 

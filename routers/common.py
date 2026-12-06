@@ -179,12 +179,17 @@ def _inside_artifacts(p) -> bool:
         return False
 
 
+# 風格參考圖可以是網址（風格庫的案例圖），重開的舊設計會帶著它；只有這兩個欄位放行 http(s)，
+# 下載端（style_supabase）會擋內網，renderer 也只讀本機存在的檔案
+_URL_OK_KEYS = {"style_reference_image_path", "reference_image_path"}
+
+
 def _walk_paths(obj):
-    """巢狀 dict/list 裡所有 *_path 欄位的字串值。"""
+    """巢狀 dict/list 裡所有 *_path 欄位的字串值（風格參考圖的網址除外）。"""
     if isinstance(obj, dict):
         for k, v in obj.items():
             if isinstance(v, str) and k.endswith("_path"):
-                if v:
+                if v and not (k in _URL_OK_KEYS and v.startswith(("http://", "https://"))):
                     yield v
             else:
                 yield from _walk_paths(v)

@@ -1,11 +1,12 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { furnitureLabel } from '@/config/furniture'
+import { FRONT_TO_SCREEN, rotateItem } from '@/utils/rotateFurniture'
 import { API_BASE } from '@/config/api'
 
 const _gltfLoader = new GLTFLoader()
@@ -425,7 +426,8 @@ function buildScene() {
     const colorHex = CLAY_COLOR[FURNITURE_CATEGORY[item.type] || 'box']
     const w = Math.max(item.w || 0.1, 0.02) * roomWidth
     const d = Math.max(item.h || 0.1, 0.02) * roomDepth
-    const front = props.facing?.[item.id]
+    // 使用者在 2D／3D 轉過的（item.front）優先，其餘用後端推算的朝向
+    const front = FRONT_TO_SCREEN[item.front] || props.facing?.[item.id]
     // 朝左右時家具的「寬」沿著平面圖的深度方向：先照正面朝前的尺寸建，再轉過去
     const sideways = front === 'left' || front === 'right'
     const procedural = () => {
@@ -551,7 +553,31 @@ function buildScene() {
 }
 
 function applyHighlight() {
-  for (const f of furnitureMeshes) f.label.visible = !!props.highlightId && f.item.id === props.highlightId
+  for (const f of furnitureMeshes) {
+    f.label.visible = (!!props.highlightId && f.item.id === props.highlightId) || f.item.id === selectedId.value
+  }
+}
+
+// ── 點選與旋轉：點一下家具選取，按「旋轉 90°」或 R 鍵轉，跟 2D 編輯器同一套（utils/rotateFurniture）──
+const selectedId = ref('')
+const selectedLabel = computed(() => {
+  const it = (props.sceneGraph?.furniture_placements || []).find(p => p.id === selectedId.value)
+  return it ? furnitureLabel(it.type) : ''
+})
+function rotateSelected() {
+  const items = props.sceneGraph?.furniture_placements || []
+  if (!items.some(p => p.id === selectedId.value)) return
+  const next = items.map(p => (p.id === selectedId.value
+    ? rotateItem(p, 1, { roomW: roomWidthRef, roomD: roomDepthRef, facing: props.facing })
+    : p))
+  selfSig = null   // 長寬與朝向都變了，要重建場景
+  emit('layout-changed', next)
+}
+function onKey(e) {
+  if (!props.editable || !selectedId.value || e.repeat) return
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return
+  if (e.key === 'r' || e.key === 'R') { e.preventDefault(); rotateSelected() }
+  else if (e.key === 'Escape') { selectedId.value = ''; applyHighlight() }
 }
 
 function setPointerNDC(event) {
@@ -570,6 +596,8 @@ function onPointerDown(event) {
   const rootGroup = hits[0].object.userData.dragRoot
   draggedEntry = furnitureMeshes.find((f) => f.mesh === rootGroup)
   if (!draggedEntry) return
+  selectedId.value = draggedEntry.item.id
+  applyHighlight()
 
   controls.enabled = false
   const hitPoint = new THREE.Vector3()
@@ -585,7 +613,7 @@ function onPointerMove(event) {
   if (!draggedEntry) {
     const hit = raycaster.intersectObjects(furnitureMeshes.map((f) => f.mesh), true)[0]
     const root = hit?.object.userData.dragRoot
-    for (const f of furnitureMeshes) f.label.visible = f.mesh === root
+    for (const f of furnitureMeshes) f.label.visible = f.mesh === root || f.item.id === selectedId.value
     const hoverId = furnitureMeshes.find((f) => f.mesh === root)?.item.id ?? ''
     if (hoverId !== lastHoverId) { lastHoverId = hoverId; emit('hover-item', hoverId) }
     return
@@ -631,11 +659,13 @@ function handleResize() {
 
 onMounted(() => {
   buildScene()
+  window.addEventListener('keydown', onKey)
   resizeObserver = new ResizeObserver(handleResize)
   if (canvasWrap.value) resizeObserver.observe(canvasWrap.value)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
   resizeObserver?.disconnect()
   disposeScene()
 })
@@ -657,9 +687,16 @@ watch(() => JSON.stringify(props.facing || {}), () => {
 
 <template>
   <div class="layout-3d-wrap">
-    <div ref="canvasWrap" class="layout-3d-canvas"></div>
+    <div class="layout-3d-stage">
+      <div ref="canvasWrap" class="layout-3d-canvas"></div>
+      <div v-if="editable && selectedLabel" class="layout-3d-tools" role="toolbar" aria-label="選取的家具">
+        <span>{{ selectedLabel }}</span>
+        <button type="button" title="旋轉 90°（R）" @click="rotateSelected">↻ 旋轉 90°</button>
+        <button type="button" aria-label="取消選取" title="取消選取（Esc）" @click="selectedId = ''; applyHighlight()">✕</button>
+      </div>
+    </div>
     <p class="layout-3d-hint">
-      {{ editable ? '拖曳家具調整位置・拖曳空白處旋轉視角・滾輪縮放' : '拖曳旋轉・滾輪縮放' }}
+      {{ editable ? '拖曳家具調整位置・點家具後按「旋轉 90°」或 R 鍵轉向・拖曳空白處旋轉視角・滾輪縮放' : '拖曳旋轉・滾輪縮放' }}
       — 位置僅供參考，跟實際生成圖的細節不會完全一致
     </p>
   </div>
@@ -671,6 +708,17 @@ watch(() => JSON.stringify(props.facing || {}), () => {
   flex-direction: column;
   gap: 0.4rem;
 }
+.layout-3d-stage { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.layout-3d-tools {
+  position: absolute; top: 10px; left: 10px; display: flex; align-items: center; gap: 0.4rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.75rem; border-radius: 999px; background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); font-size: 0.82rem; color: var(--db-text);
+}
+.layout-3d-tools button {
+  border: 1px solid var(--db-line, #ddd); border-radius: 999px; background: #fff; padding: 0.25rem 0.7rem;
+  font-size: 0.8rem; cursor: pointer; color: inherit;
+}
+.layout-3d-tools button:hover { background: var(--db-chip-soft, #f3f1ec); }
 .layout-3d-canvas {
   width: 100%;
   aspect-ratio: 4 / 3;

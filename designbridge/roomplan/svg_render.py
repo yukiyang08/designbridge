@@ -395,37 +395,44 @@ def render_room_plan_svg(
             )
         lines.append('</g>')
 
+    room_by_id = {r.id: r for r in rooms}
     for door in doors:
         half_w = pl(door.width_m) / 2
         wt = e if door.kind == "entry" else i_t
         gap_fill = "white" if door.kind == "entry" else _FLOOR_FILL
         cx, cy = px(door.x), py(door.y)
+        # 門板掃進 swing_into_room_id 那間：房間中心在門的哪一側就往哪側開（+1 右／下，-1 左／上）
+        into = room_by_id.get(door.swing_into_room_id)
         if door.orientation == "horizontal":
+            sg = 1 if into and into.rect.y + into.rect.h / 2 > door.y else -1
             gap_h = pl(wt) + 6
             lines.append(
                 f'<rect x="{cx-half_w:.1f}" y="{cy-gap_h/2:.1f}" width="{half_w*2:.1f}" height="{gap_h:.1f}" fill="{gap_fill}"/>'
             )
-            hx, ox, sweep = (cx + half_w, cx - half_w, 0) if door.flip else (cx - half_w, cx + half_w, 1)
+            hx, ox = (cx + half_w, cx - half_w) if door.flip else (cx - half_w, cx + half_w)
+            sweep = int(sg < 0) ^ int(door.flip)   # 開向與鉸鏈各翻一次，弧線就鏡射一次
             lines.append(
-                f'<line x1="{hx:.1f}" y1="{cy:.1f}" x2="{hx:.1f}" y2="{cy-half_w*2:.1f}" '
+                f'<line x1="{hx:.1f}" y1="{cy:.1f}" x2="{hx:.1f}" y2="{cy+sg*half_w*2:.1f}" '
                 f'stroke="{_DOOR_STROKE}" stroke-width="1.3"/>'
             )
             lines.append(
-                f'<path d="M {hx:.1f} {cy-half_w*2:.1f} A {half_w*2:.1f} {half_w*2:.1f} 0 0 {sweep} {ox:.1f} {cy:.1f}" '
+                f'<path d="M {hx:.1f} {cy+sg*half_w*2:.1f} A {half_w*2:.1f} {half_w*2:.1f} 0 0 {sweep} {ox:.1f} {cy:.1f}" '
                 f'stroke="{_DOOR_STROKE}" stroke-width="1.1" fill="none" stroke-dasharray="4,3"/>'
             )
         else:
+            sg = -1 if into and into.rect.x + into.rect.w / 2 < door.x else 1
             gap_w = pl(wt) + 6
             lines.append(
                 f'<rect x="{cx-gap_w/2:.1f}" y="{cy-half_w:.1f}" width="{gap_w:.1f}" height="{half_w*2:.1f}" fill="{gap_fill}"/>'
             )
-            hy, oy, sweep = (cy + half_w, cy - half_w, 0) if door.flip else (cy - half_w, cy + half_w, 1)
+            hy, oy = (cy + half_w, cy - half_w) if door.flip else (cy - half_w, cy + half_w)
+            sweep = int(sg > 0) ^ int(door.flip)
             lines.append(
-                f'<line x1="{cx:.1f}" y1="{hy:.1f}" x2="{cx+half_w*2:.1f}" y2="{hy:.1f}" '
+                f'<line x1="{cx:.1f}" y1="{hy:.1f}" x2="{cx+sg*half_w*2:.1f}" y2="{hy:.1f}" '
                 f'stroke="{_DOOR_STROKE}" stroke-width="1.3"/>'
             )
             lines.append(
-                f'<path d="M {cx+half_w*2:.1f} {hy:.1f} A {half_w*2:.1f} {half_w*2:.1f} 0 0 {sweep} {cx:.1f} {oy:.1f}" '
+                f'<path d="M {cx+sg*half_w*2:.1f} {hy:.1f} A {half_w*2:.1f} {half_w*2:.1f} 0 0 {sweep} {cx:.1f} {oy:.1f}" '
                 f'stroke="{_DOOR_STROKE}" stroke-width="1.1" fill="none" stroke-dasharray="4,3"/>'
             )
 

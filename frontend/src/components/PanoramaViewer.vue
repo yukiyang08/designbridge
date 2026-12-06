@@ -15,6 +15,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 
 const props = defineProps({
   imageUrl: { type: String, required: true },
+  // 嵌在可捲動的頁面裡（首頁）：滾輪與上下滑留給頁面捲動，只用拖曳旋轉
+  scrollFriendly: { type: Boolean, default: false },
+  startYaw: { type: Number, default: 0 },   // 一開始面向的水平角度（度）
 })
 
 const FOV_MIN = 30
@@ -109,12 +112,12 @@ async function initViewer() {
     renderer = new THREE.WebGLRenderer({ antialias: true })
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.setClearColor(0x000000)
-    renderer.domElement.style.touchAction = 'none'   // 單指拖曳不要被瀏覽器當成捲頁
     container.value.appendChild(renderer.domElement)
 
     scene = new THREE.Scene()
     camera = new THREE.PerspectiveCamera(FOV_DEFAULT, 1, 0.1, 2000)
-    camera.position.set(0, 0, 0.01)
+    const yaw = props.startYaw * Math.PI / 180
+    camera.position.set(Math.sin(yaw) * 0.01, 0, Math.cos(yaw) * 0.01)
 
     controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
@@ -122,6 +125,8 @@ async function initViewer() {
     controls.rotateSpeed = -0.4   // 負值讓拖曳方向符合直覺（像轉頭）
     controls.enableZoom = false   // 縮放改用 FOV，見檔頭說明
     controls.enablePan = false
+    // OrbitControls 建構時會把 touch-action 設成 none，要在它之後才蓋掉
+    renderer.domElement.style.touchAction = props.scrollFriendly ? 'pan-y' : 'none'
     controls.autoRotate = autoRotate.value
     controls.autoRotateSpeed = 0.6
     controls.addEventListener('start', () => {
@@ -136,7 +141,7 @@ async function initViewer() {
     })
 
     const el = renderer.domElement
-    el.addEventListener('wheel', onWheel, { passive: false })
+    if (!props.scrollFriendly) el.addEventListener('wheel', onWheel, { passive: false })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
     el.addEventListener('touchmove', onTouchMove, { passive: false })
     el.addEventListener('touchend', onTouchEnd)
@@ -233,7 +238,7 @@ watch(() => props.imageUrl, () => { cleanup(); initViewer() })
     </div>
 
     <p v-if="!loading && !error" class="pv-hint" :class="{ hide: !hintVisible }">
-      {{ touchUi ? '單指拖曳旋轉・雙指縮放' : '拖曳旋轉・滾輪縮放' }}
+      {{ scrollFriendly ? '左右拖曳，環顧四周' : touchUi ? '單指拖曳旋轉・雙指縮放' : '拖曳旋轉・滾輪縮放' }}
     </p>
   </div>
 </template>
@@ -304,11 +309,11 @@ watch(() => props.imageUrl, () => { cleanup(); initViewer() })
 
 .pv-hint {
   position: absolute;
-  bottom: 12px; left: 0; right: 0;
-  text-align: center;
-  font-size: 0.78rem;
-  color: rgba(255,255,255,0.7);
-  text-shadow: 0 1px 4px rgba(0,0,0,0.6);
+  bottom: 12px; left: 50%; transform: translateX(-50%);
+  padding: 0.3rem 0.8rem; border-radius: 999px;
+  background: rgba(0,0,0,0.45); backdrop-filter: blur(4px);
+  font-size: 0.78rem; white-space: nowrap;
+  color: #fff;
   pointer-events: none;
   margin: 0;
   transition: opacity 0.6s;

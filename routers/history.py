@@ -484,6 +484,8 @@ def get_shared(token: str):
         r = s["render"]
         if r:
             spaces.append({"name": s.get("space_name"), "image_url": r.get("generated_image_url"),
+                           "floor_plan_url": r.get("floor_plan_url"),
                            "prompt": r.get("text_prompt"), "pano_url": s.get("pano_url"),
                            "style": (r.get("style_params") or {}).get("style_profile_name")})
-    return {"title": data["title"], "spaces": spaces}
+    # 整層平面圖給 SVG 原文，前端用 <img> 的 data URI 顯示（不會執行 SVG 內的腳本）
+    return {"title": data["title"], "plan_svg": data["cad_svg_markup"], "spaces": spaces}

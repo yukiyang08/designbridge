@@ -5,7 +5,8 @@ import { RouterLink, useRoute } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 import { useFurnitureSelection } from '@/composables/useFurnitureSelection'
 import { useMe } from '@/composables/useMe'
-import logo from '../../../asset/designbridge_logo.png'
+import logo from '@/assets/brand/logo.svg'
+
 
 const { user, signInWithGoogle, signOut } = useAuth()
 const { selectedCount } = useFurnitureSelection()
@@ -58,7 +59,7 @@ onBeforeUnmount(() => {
     <div v-if="$slots.default" class="nav-center"><slot /></div>
 
     <nav class="links right">
-      <RouterLink to="/designs">我的設計</RouterLink>
+      <RouterLink to="/designs" :class="{ 'router-link-exact-active': route.name === 'design' }">我的設計</RouterLink>
       <RouterLink to="/cart">我的收藏<span v-if="selectedCount" class="nav-count">{{ selectedCount }}</span></RouterLink>
 
       <div v-if="user" ref="menuEl" class="user-menu">
@@ -99,7 +100,7 @@ onBeforeUnmount(() => {
           <button type="button" class="m-close" aria-label="關閉選單" @click="navOpen = false"><Icon icon="mdi:close" aria-hidden="true" /></button>
           <RouterLink to="/">首頁</RouterLink>
           <RouterLink to="/furniture">家具查詢</RouterLink>
-          <RouterLink to="/designs">我的設計</RouterLink>
+          <RouterLink to="/designs" :class="{ 'router-link-exact-active': route.name === 'design' }">我的設計</RouterLink>
           <RouterLink to="/cart">我的收藏<span v-if="selectedCount" class="nav-count">{{ selectedCount }}</span></RouterLink>
           <template v-if="user">
             <RouterLink to="/account">個人專區</RouterLink>
@@ -133,6 +134,8 @@ onBeforeUnmount(() => {
   height: 60px;
   width: auto;
 }
+/* 照片背景上灰褐 logo 會糊掉，跟連結一樣改白字加陰影 */
+.tone-light .brand img { filter: brightness(0) invert(1) drop-shadow(0 1px 6px rgba(0, 0, 0, 0.45)); }
 
 .links {
   display: flex;

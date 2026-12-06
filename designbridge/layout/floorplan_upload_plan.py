@@ -405,9 +405,11 @@ def _arc_side_fn(image_path: str, metas: list[dict]):
     return side_fn
 
 
-def _doors_from_geo(geo: list[dict], rooms: list[RoomInstance], metas: list[dict], start: int = 0) -> list[DoorOpening]:
-    """floorplan_openings.detect_doors 量到的門（原圖正規化座標）→ 貼在兩間房共用牆上的門。
-    位置用第一間房的外框↔公尺矩形線性換算，再夾進共用牆的範圍；兩房沒有共用牆的略過。"""
+def _doors_from_geo(geo: list[dict], rooms: list[RoomInstance], metas: list[dict], start: int = 0,
+                    arc_side=None) -> list[DoorOpening]:
+    """floorplan_openings 量到的門（原圖正規化座標）→ 貼在兩間房共用牆上的門。
+    位置用第一間房的外框↔公尺矩形線性換算，再夾進共用牆的範圍；兩房沒有共用牆的略過。
+    沒帶 swing（CubiCasa 符號只給位置）就用 arc_side 看弧線，再不行依房型推。"""
     doors: list[DoorOpening] = []
     for d in geo:
         i, j = d["pair"]
@@ -424,23 +426,58 @@ def _doors_from_geo(geo: list[dict], rooms: list[RoomInstance], metas: list[dict
         width = min(max(width, 0.6), 1.2, (hi - lo) * 0.9)
         along = min(max(along, lo + width / 2), hi - width / 2)
         x, y = (along, const) if orient == "horizontal" else (const, along)
+        if d.get("swing") is not None:
+            swing = rooms[d["swing"]].id
+        else:
+            swing = (arc_side(rooms, orient, x, y, width, [a.id, b.id]) if arc_side else None) or _swing_room(a, b).id
         doors.append(DoorOpening(
             id=f"door_int_{start + len(doors)}", kind="interior", room_ids=[a.id, b.id],
-            orientation=orient, x=x, y=y, width_m=round(width, 2), swing_into_room_id=rooms[d["swing"]].id,
+            orientation=orient, x=x, y=y, width_m=round(width, 2), swing_into_room_id=swing,
         ))
     return doors
+
+
+def _windows_from_icons(found: list[dict], rooms: list[RoomInstance], metas: list[dict]) -> list[WindowOpening]:
+    """CubiCasa 窗符號（原圖正規化座標）→ 貼在房間矩形最近那一邊上的窗。
+    窗同時貼著室內和陽台時算給室內那間。"""
+    windows: list[WindowOpening] = []
+    for d in found:
+        i = min(d["rooms"], key=lambda k: metas[k]["room_type"] == "balcony")
+        r, bn = rooms[i].rect, metas[i]["bbox_norm"]
+        if d["orientation"] == "horizontal":
+            length, width = r.w, d["width"] / bn["w"] * r.w
+            along = r.x + (d["cx"] - bn["x"]) / bn["w"] * r.w
+            lo, const = r.x, (r.y if d["cy"] < bn["y"] + bn["h"] / 2 else r.bottom)
+        else:
+            length, width = r.h, d["width"] / bn["h"] * r.h
+            along = r.y + (d["cy"] - bn["y"]) / bn["h"] * r.h
+            lo, const = r.y, (r.x if d["cx"] < bn["x"] + bn["w"] / 2 else r.right)
+        width = min(max(width, 0.4), length * 0.9)
+        along = min(max(along, lo + width / 2), lo + length - width / 2)
+        x, y = (along, const) if d["orientation"] == "horizontal" else (const, along)
+        windows.append(WindowOpening(id=f"window_{len(windows)}", room_id=rooms[i].id,
+                                     orientation=d["orientation"], x=x, y=y, width_m=round(width, 2)))
+    return windows
 
 
 def _openings_from_spec(
     spec: list[dict], rooms: list[RoomInstance], letters: dict[str, str], arc_side=None,
     geo_doors: list[dict] | None = None, metas: list[dict] | None = None,
+    icon_windows: list[dict] | None = None, icon_doors: list[dict] | None = None,
 ) -> tuple[list[DoorOpening], list[WindowOpening]]:
     """spec（字母＋側＋比例）→ 貼在房間矩形邊上的門窗。字母對不上、側或比例不合法的整筆略過。
-    房間之間的門吸附到兩間房實際共用的牆上；同一對房間只留一扇。"""
+    房間之間的門吸附到兩間房實際共用的牆上；同一對房間只留一扇。
+    來源信任順序：門弧線實測（geo_doors）> CubiCasa 符號位置（icon_*）> Gemini 文字描述（spec）。"""
     by_id = {r.id: r for r in rooms}
     doors: list[DoorOpening] = []
     windows: list[WindowOpening] = []
-    seen_pairs: set[frozenset] = set()
+    geo_doors = geo_doors or []
+    # CubiCasa 符號只補弧線沒量到的那對房間；兩邊都有的那對，Gemini 的門不再用
+    geo_pairs = {frozenset(d["pair"]) for d in geo_doors}
+    icon_doors = [{**d, "pair": tuple(d["rooms"][:2])} for d in (icon_doors or [])
+                  if len(d["rooms"]) >= 2 and frozenset(d["rooms"][:2]) not in geo_pairs]
+    icon_doors = list({frozenset(d["pair"]): d for d in reversed(icon_doors)}.values())   # 同一對房間只留一扇（取第一筆）
+    seen_pairs: set[frozenset] = {frozenset(rooms[k].id for k in d["pair"]) for d in geo_doors + icon_doors}
     for s in spec:
         try:
             ids = [letters[str(L).strip().upper()] for L in (s.get("rooms") or [])]
@@ -460,6 +497,8 @@ def _openings_from_spec(
             gem_width = None
         kind = s.get("kind")
         if kind == "window":
+            if icon_windows:   # 模型有抓到窗就整批用模型的位置
+                continue
             width = round(min(max(gem_width if gem_width else span * length, 0.4), 3.0, length * 0.9), 2)
             x, y = ((r.x + center * r.w, r.y if side == "top" else r.bottom) if horizontal
                     else (r.x if side == "left" else r.right, r.y + center * r.h))
@@ -468,8 +507,6 @@ def _openings_from_spec(
                                          x=x, y=y, width_m=width))
             continue
         if kind not in ("door", "entry"):
-            continue
-        if kind == "door" and geo_doors is not None:   # 房間之間的門改用圖上量到的
             continue
         # 門寬不信任 Gemini 回的比例（常常是整面牆的 7、8 成），圖上沒標尺寸就用標準門寬
         width = min(max(gem_width or (ENTRY_DOOR_WIDTH_M if kind == "entry" else DOOR_WIDTH_M), 0.7), 1.2)
@@ -498,8 +535,9 @@ def _openings_from_spec(
             kind="entry" if kind == "entry" else "interior", room_ids=pair,
             orientation=orient, x=x, y=y, width_m=round(width, 2), swing_into_room_id=swing,
         ))
-    if geo_doors is not None:
-        doors += _doors_from_geo(geo_doors, rooms, metas, len(doors))
+    doors += _doors_from_geo(geo_doors + icon_doors, rooms, metas, len(doors), arc_side)
+    if icon_windows:
+        windows = _windows_from_icons(icon_windows, rooms, metas)
     return doors, windows
 
 
@@ -641,17 +679,22 @@ def build_upload_plan(image_path: str, rooms: list[dict], total_ping: float | No
     # 問 Gemini 門窗（等網路）與量門弧線（吃 CPU）互不相依，並行省掉較短的那一邊
     with ThreadPoolExecutor(max_workers=1) as pool:
         spec_future = pool.submit(contextvars.copy_context().run, _detect_openings, image_path, rooms)
+        from designbridge.layout.floorplan_openings import detect_doors, detect_icon_openings
         try:
-            from designbridge.layout.floorplan_openings import detect_doors
-            geo = detect_doors(image_path, rooms, mpp) or None   # 一扇都量不到（畫法不同）也退回 Gemini
+            geo = detect_doors(image_path, rooms, mpp)
         except Exception as e:  # noqa: BLE001
             print(f"⚠️  door geometry detection failed, fall back to Gemini doors: {e}")
-            geo = None
+            geo = []
+        try:
+            icon_windows, icon_doors = detect_icon_openings(image_path, rooms)
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️  CubiCasa openings failed, fall back to Gemini: {e}")
+            icon_windows, icon_doors = [], []
         spec = spec_future.result()
     plan = _assemble(
         image_path, metas, rects, scale_source,
         make_openings=lambda rs: _openings_from_spec(
-            spec, rs, letters, _arc_side_fn(image_path, metas), geo, metas),
+            spec, rs, letters, _arc_side_fn(image_path, metas), geo, metas, icon_windows, icon_doors),
         openings_source="detected",
     )
     if from_boxes:

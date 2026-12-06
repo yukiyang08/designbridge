@@ -39,6 +39,18 @@ def test_nested_paths_in_scene_graph_and_plan_are_checked(art, tmp_path):
             check_request_paths(_req(**kw))
 
 
+def test_reopened_design_style_url_in_plan_is_allowed(art, tmp_path):
+    # 重開的舊設計：plan 裡的風格參考圖是網址，換風格／移動家具不能因此被擋
+    url = "https://cp4.100.com.tw/images/works/a.jpg!t1000.webp"
+    check_request_paths(_req(plan={"style_reference_image_path": url,
+                                   "style_params": {"reference_image_path": url}}))
+    # 其他欄位放網址、或風格欄位放本機路徑，照樣要擋
+    for kw in ({"plan": {"generated_image_path": url}},
+               {"plan": {"style_params": {"reference_image_path": str(tmp_path / "x.png")}}}):
+        with pytest.raises(HTTPException):
+            check_request_paths(_req(**kw))
+
+
 def test_artifact_paths_and_style_url_are_allowed(art):
     ok = str(art / "uploads" / "a.png")   # 不要求檔案存在
     check_request_paths(_req(initial_image_path=ok, floor_plan_path=ok,

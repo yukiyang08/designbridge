@@ -158,3 +158,10 @@ test/data/floorplans_tw/
 .impeccable/
 # CubiCasa5K 權重（scripts/fetch_cubicasa_weights.py 下載；CC BY-NC，只限非商業用途）
 /models/
+
+# 宣傳影片、旁白試聽與腳本素材（檔案大，不進 repo）
+*.mp4
+*.mov
+docs/voice_samples/
+docs/宣傳片腳本.md
+docs/濾鏡比對_9B.jpg

@@ -6,7 +6,7 @@ import { Icon } from '@iconify/vue'
  * 資料來自 /api/history（Supabase designs 表，依 user_id 隔離），前端依 project_id 分組。
  */
 import { reactive, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { authFetch, jsonFetch } from '@/config/api'
 import { cleanDescription } from '@/utils/text'
 import { useDesignFlow } from '@/composables/useDesignFlow'
@@ -15,6 +15,7 @@ import { useFurnitureSelection } from '@/composables/useFurnitureSelection'
 import AppNav from '@/components/shell/AppNav.vue'
 
 const router = useRouter()
+const route = useRoute()
 const { user } = useAuth()
 const badImg = reactive({})   // 載入失敗的圖片網址（雲端上傳失敗或網址過期），改顯示「無圖」
 const imgOk = (u) => !!u && !badImg[u]
@@ -66,6 +67,8 @@ const projects = computed(() => {
       spaces: spaceList,
       totalRooms,
       doneRooms: spaceList.length,
+      doneIds: spaceList.map(s => s.id),
+      planUrl: cover.cad_svg_url || '',
       area: cover.cad_summary?.total_m2 || 0,
       quotedCount: quoted.length,
       budget: quoted.reduce((sum, q) => sum + quotationTotal(q), 0),
@@ -76,16 +79,87 @@ const projects = computed(() => {
 // ── 搜尋與排序（全部在前端：設計已經一次載入）──
 const search = ref('')
 const sortBy = ref('recent')   // recent | oldest | title
+const owner = ref('all')       // all | mine | shared
+const hasShared = computed(() => projects.value.some(p => !p.isOwner))
 const shownProjects = computed(() => {
   const kw = search.value.trim().toLowerCase()
-  const list = kw
-    ? projects.value.filter(p => [p.title, styleLabel(p.cover), ...p.spaces.map(s => s.name)]
+  const list = projects.value
+    .filter(p => owner.value === 'all' || p.isOwner === (owner.value === 'mine'))
+    .filter(p => !kw || [p.title, styleLabel(p.cover), ...p.spaces.map(s => s.name)]
       .some(t => (t || '').toLowerCase().includes(kw)))
-    : [...projects.value]
   if (sortBy.value === 'oldest') list.reverse()
   else if (sortBy.value === 'title') list.sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant'))
   return list
 })
+// 依時間排序時分段（本週／本月／更早）；依名稱排就不分
+function timeBucket(ts) {
+  const days = (Date.now() - new Date(ts).getTime()) / 86400000
+  return days < 7 ? '本週' : days < 31 ? '本月' : '更早'
+}
+const groups = computed(() => {
+  if (sortBy.value === 'title') return [{ label: '', items: shownProjects.value }]
+  const out = []
+  for (const p of shownProjects.value) {
+    const label = timeBucket(p.cover.timestamp)
+    if (out.at(-1)?.label !== label) out.push({ label, items: [] })
+    out.at(-1).items.push(p)
+  }
+  return out
+})
+
+// ── 整層平面圖：抓 SVG 原文，已完成的房間上色（同 CadRoomMiniMap 的 .room-rect 結構）──
+const planSrc = reactive({})   // planUrl -> svg 原文（'' = 抓失敗）
+function loadPlan(url) {
+  if (!url || url in planSrc) return
+  planSrc[url] = null
+  fetch(url).then(r => (r.ok ? r.text() : '')).catch(() => '').then(t => { planSrc[url] = t })
+}
+// ponytail: 每個整層設計各抓一次 SVG（幾十 KB）；設計很多時再改成卡片進畫面才抓
+watch(projects, ps => ps.forEach(p => loadPlan(p.planUrl)), { immediate: true })
+// 同一份圖在卡片與詳情都會用，依（圖, 已完成, 目前這間）快取處理結果
+const planCache = new Map()
+function planMarkup(p, activeId = null, thumb = true) {
+  const src = planSrc[p?.planUrl]
+  if (!src) return ''
+  const key = `${p.planUrl}|${p.doneIds}|${activeId}|${thumb}`
+  if (planCache.has(key)) return planCache.get(key)
+  const doc = new DOMParser().parseFromString(src, 'image/svg+xml')
+  const svg = doc.querySelector('svg')
+  if (!svg) return ''
+  svg.querySelectorAll('script, foreignObject').forEach(el => el.remove())   // 自家產生的圖，還是保險一下
+  const done = new Set(p.doneIds)
+  svg.querySelectorAll('.room-rect').forEach(g => {
+    const id = g.getAttribute('data-room-id')
+    g.classList.toggle('is-done', done.has(id))
+    g.classList.toggle('is-active', id === activeId)
+  })
+  if (thumb) {
+    svg.querySelectorAll('.plan-detail').forEach(el => el.remove())
+    fitToRooms(svg)
+  }
+  svg.removeAttribute('width'); svg.removeAttribute('height')
+  const out = new XMLSerializer().serializeToString(svg)
+  planCache.set(key, out)
+  return out
+}
+// 縮圖不要尺寸線留下的邊距：viewBox 裁到房間本身（同 CadRoomMiniMap.fitSmallBoard）
+function fitToRooms(svg) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  for (const f of svg.querySelectorAll('.room-floor')) {
+    const [x, y, w, h] = ['x', 'y', 'width', 'height'].map(a => parseFloat(f.getAttribute(a)))
+    if (![x, y, w, h].every(Number.isFinite)) return
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h)
+  }
+  if (x0 === Infinity) return
+  const pad = 26
+  svg.setAttribute('viewBox', `${x0 - pad} ${y0 - pad} ${x1 - x0 + pad * 2} ${y1 - y0 + pad * 2}`)
+}
+// 詳情的平面圖：點房間切到那個空間（沒做過的房間點了沒反應）
+function onPlanClick(e) {
+  const id = e.target.closest?.('.room-rect')?.getAttribute('data-room-id')
+  const s = id && openProject.value?.spaces.find(x => x.id === id)
+  if (s) pickSpace(s)
+}
 
 // 每個空間取最新一版已有的估價（存過的或剛在詳情按出來的）
 const quoteOf = r => quotations[r.task_id]?.data || r.quotation || null
@@ -105,8 +179,8 @@ function relTime(ts) {
   return formatTime(ts).slice(0, 10)
 }
 
-// ── 詳情 ──
-const openId = ref(null)
+// ── 詳情：獨立網址 /designs/:id，上一頁回列表 ──
+const openId = computed(() => route.params.id || null)
 const activeSpaceId = ref(null)
 const activeTaskId = ref(null)
 const imgKind = ref('render')   // render | plan | photo
@@ -148,15 +222,30 @@ const dimLines = computed(() => {
   return out
 })
 
-function openDetail(p) {
-  openId.value = p.id
-  activeSpaceId.value = p.spaces[0].id
+function openDetail(p) { router.push({ name: 'design', params: { id: p.id } }) }
+watch(openId, () => {
+  activeSpaceId.value = null
   activeTaskId.value = null
   imgKind.value = 'render'
+  zoomed.value = false
+  renaming.value = false
+  drawerOpen.value = false
+})
+function pickSpace(s) { activeSpaceId.value = s.id; activeTaskId.value = null; imgKind.value = 'render'; drawerOpen.value = false }
+// 從列表點進來的就用上一頁（保留捲動位置）；直接開網址的才 push
+function closeDetail() {
+  if (window.history.state?.back === '/designs') router.back()
+  else router.push('/designs')
 }
-function pickSpace(s) { activeSpaceId.value = s.id; activeTaskId.value = null; imgKind.value = 'render' }
-function closeDetail() { openId.value = null; zoomed.value = false; renaming.value = false }
 const zoomed = ref(false)
+const drawerOpen = ref(false)   // 手機：底部空間抽屜
+// 多空間或整層設計才需要空間清單；單張照片設計直接看圖
+const hasRoomsBox = computed(() => !!openProject.value && (openProject.value.spaces.length > 1 || !!planMarkup(openProject.value)))
+function roomArea(s) {
+  const r = s.renders[0]
+  const room = r.cad_summary?.rooms?.find(x => x.id === s.id)
+  return room?.area_m2 || (r.space_dims ? r.space_dims.w * r.space_dims.d : 0)
+}
 
 // ── 改名（只有擁有者）──
 const renaming = ref(false)
@@ -266,24 +355,28 @@ function quotationTotal(data) {
 
 // ── 分享與共編：唯讀連結（不用登入）、邀請連結（登入後成為共編者，可輪流編輯、不能刪除）──
 const shareKinds = [
-  { key: 'invite', token: 'invite_token', path: 'invite', icon: '👥', title: '邀請別人一起編輯',
+  { key: 'invite', token: 'invite_token', path: 'invite', icon: 'mdi:account-multiple-plus-outline', title: '邀請共同編輯',
     hint: '對方登入後點連結就能加入，可以一起修改與生成，但不能刪除設計。' },
-  { key: 'share', token: 'share_token', path: 's', icon: '👁', title: '公開連結（只能看）',
+  { key: 'share', token: 'share_token', path: 's', icon: 'mdi:earth', title: '公開檢視連結',
     hint: '任何人有連結都能查看，不用登入，也不能修改。' },
 ]
+// 手機有系統分享選單（LINE、訊息…）就多給一顆按鈕；桌機多半沒有
+const canNativeShare = typeof navigator !== 'undefined' && !!navigator.share
+async function nativeShare(k) {
+  try { await navigator.share({ title: shareProject.value.title, url: linkOf(k) }) } catch { /* 使用者取消 */ }
+}
 const shareOpen = ref(false)
-// Esc 先關最上層：放大圖 → 分享 → 詳情（改名輸入框自己攔下 Esc）
+// Esc 先關最上層：放大圖 → 分享 → 手機抽屜（改名輸入框自己攔下 Esc）；詳情是頁面，用上一頁離開
 let closedByKey = false
 function onEsc(e) {
   if (e.key !== 'Escape' || renaming.value) return
   if (zoomed.value) zoomed.value = false
   else if (shareOpen.value) { closedByKey = true; shareOpen.value = false }
-  else if (openId.value) { closedByKey = true; closeDetail() }
+  else if (drawerOpen.value) drawerOpen.value = false
 }
 onMounted(() => window.addEventListener('keydown', onEsc))
 onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
 // ponytail: 只做開啟時移入焦點、關閉時還原，沒有 Tab 循環鎖定；要完整鎖定再換成原生 <dialog>
-const detailPanel = ref(null)
 const sharePanel = ref(null)
 function watchDialog(open, panel) {
   let returnFocus = null
@@ -298,7 +391,6 @@ function watchDialog(open, panel) {
     }
   })
 }
-watchDialog(() => !!openId.value, detailPanel)
 watchDialog(shareOpen, sharePanel)
 
 const shareProject = ref(null)   // 卡片與詳情頁都能開分享，所以不綁 openProject
@@ -392,10 +484,10 @@ function reuseDesign(r) {
 <template>
   <div class="db-page">
     <AppNav tone="paper" class="db-page-nav" />
-    <div class="db-page-body designs">
+    <div v-if="!openId" class="db-page-body designs">
       <header class="head">
         <h1 class="title">我的設計 <span v-if="projects.length" class="count">{{ projects.length }} 個</span></h1>
-        <button class="db-btn db-btn--sm" @click="router.push('/start')">＋ 新的設計</button>
+        <button class="db-btn db-btn--sm" @click="router.push('/start')"><Icon icon="mdi:plus" aria-hidden="true" /> 新的設計</button>
       </header>
 
       <div v-if="projects.length > 1" class="toolbar">
@@ -403,6 +495,12 @@ function reuseDesign(r) {
           <Icon icon="mdi:magnify" class="search-icon" aria-hidden="true" />
           <input v-model="search" type="search" placeholder="搜尋名稱、風格或空間" aria-label="搜尋設計" />
         </label>
+        <div v-if="hasShared" class="seg" role="group" aria-label="篩選">
+          <button
+            v-for="o in [{ k: 'all', t: '全部' }, { k: 'mine', t: '我的' }, { k: 'shared', t: '共編給我' }]" :key="o.k"
+            type="button" :class="['seg-btn', { on: owner === o.k }]" :aria-pressed="owner === o.k" @click="owner = o.k"
+          >{{ o.t }}</button>
+        </div>
         <select v-model="sortBy" class="sort" aria-label="排序">
           <option value="recent">最近更新</option>
           <option value="oldest">最久沒更新</option>
@@ -416,97 +514,125 @@ function reuseDesign(r) {
         <div v-for="n in 6" :key="n" class="card skeleton"></div>
       </div>
       <div v-else-if="projects.length === 0 && !error" class="empty-state">
-        <p>還沒有任何設計</p>
+        <span class="empty-ico" aria-hidden="true"><Icon icon="mdi:sofa-outline" /></span>
+        <p class="empty-title">還沒有任何設計</p>
         <p class="empty-hint">每次生成的設計都會自動存在這裡。</p>
         <button class="db-btn" @click="router.push('/start')">開始新的設計</button>
       </div>
 
-      <p v-else-if="!shownProjects.length" class="empty-hint no-match">找不到符合「{{ search }}」的設計</p>
+      <p v-else-if="!shownProjects.length" class="empty-hint no-match">
+        <Icon icon="mdi:magnify-remove-outline" aria-hidden="true" /> {{ search ? `找不到符合「${search}」的設計` : '這裡還沒有設計' }}
+      </p>
 
-      <div v-else class="grid">
-        <article v-for="p in shownProjects" :key="p.id" class="card" @click="openDetail(p)">
-          <div :class="['card-img-wrap', { mosaic: p.spaces.length > 1 }]">
+      <template v-else>
+      <section v-for="g in groups" :key="g.label" class="group">
+        <h2 v-if="g.label" class="group-title">{{ g.label }} <span class="count">{{ g.items.length }}</span></h2>
+        <div class="grid">
+        <article v-for="p in g.items" :key="p.id" class="card" @click="openDetail(p)">
+          <div class="card-img-wrap">
             <div class="main-cell">
               <img v-if="imgOk(p.cover.generated_image_url)" :src="p.cover.generated_image_url" alt="" class="card-img" loading="lazy" @error="markBad(p.cover.generated_image_url)" />
               <div v-else class="card-no-img">無圖</div>
             </div>
-            <div v-if="p.spaces.length > 1" class="side-col">
+            <!-- 整層設計：右欄放平面圖，做完的房間上色；其他多空間設計：右欄放其他空間縮圖 -->
+            <div v-if="planMarkup(p)" class="plan-col" :title="`${p.doneRooms} / ${p.totalRooms} 間完成`" v-html="planMarkup(p)"></div>
+            <div v-else-if="p.spaces.length > 1" class="side-col">
               <div v-for="(s, i) in p.spaces.slice(1, 3)" :key="s.id" class="side-cell" :title="s.name">
                 <img v-if="imgOk(s.renders[0].generated_image_url)" :src="s.renders[0].generated_image_url" alt="" class="card-img" loading="lazy" @error="markBad(s.renders[0].generated_image_url)" />
                 <span v-if="i === 1 && p.spaces.length > 3" class="more">+{{ p.spaces.length - 3 }}</span>
               </div>
             </div>
             <span v-if="projectStatus(p)" :class="['status', projectStatus(p).cls]"><Icon v-if="projectStatus(p).cls === 'done'" icon="mdi:check" aria-hidden="true" /> {{ projectStatus(p).text }}</span>
-            <span v-if="!p.isOwner" class="shared-tag">共編</span>
+            <span v-if="!p.isOwner" class="shared-tag"><Icon icon="mdi:account-multiple-outline" aria-hidden="true" /> 共編</span>
             <button
               v-if="p.isOwner" type="button" class="del-btn" title="刪除整個設計" aria-label="刪除整個設計" :disabled="deleting"
               @click.stop="deleteProject(p)"
-            ><Icon icon="mdi:close" aria-hidden="true" /></button>
+            ><Icon icon="mdi:trash-can-outline" aria-hidden="true" /></button>
           </div>
           <div class="card-body">
             <p class="card-title">{{ p.title }}</p>
             <p class="card-meta">
-              {{ [p.spaces.length > 1 && `${p.spaces.length} 個空間`, p.area && `${fmt(p.area)} m²`, styleLabel(p.cover)].filter(Boolean).join(' · ') }}
+              <span v-if="p.spaces.length > 1"><Icon icon="mdi:door-open" aria-hidden="true" /> {{ p.spaces.length }} 個空間</span>
+              <span v-if="p.area"><Icon icon="mdi:ruler-square" aria-hidden="true" /> {{ fmt(p.area) }} m²</span>
+              <span v-if="styleLabel(p.cover)"><Icon icon="mdi:palette-outline" aria-hidden="true" /> {{ styleLabel(p.cover) }}</span>
             </p>
-            <p v-if="p.quotedCount" class="budget">NT$ {{ p.budget.toLocaleString() }}</p>
+            <p v-if="p.quotedCount" class="budget"><Icon icon="mdi:cash-multiple" aria-hidden="true" /> NT$ {{ p.budget.toLocaleString() }}</p>
             <div class="card-foot">
-              <span class="card-time">{{ relTime(p.cover.timestamp) }}</span>
+              <span class="card-time"><Icon icon="mdi:clock-outline" aria-hidden="true" /> {{ relTime(p.cover.timestamp) }}</span>
               <div class="card-actions">
                 <button type="button" class="icon-btn" title="查看詳情" aria-label="查看詳情" @click.stop="openDetail(p)">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />
-                  </svg>
+                  <Icon icon="mdi:eye-outline" width="18" aria-hidden="true" />
                 </button>
                 <button
                   v-if="p.isOwner" type="button" class="icon-btn" title="分享與共編" aria-label="分享與共編"
                   @click.stop="openShare(p)"
-                >
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-                    <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
-                  </svg>
-                </button>
+                ><Icon icon="mdi:share-variant-outline" width="18" aria-hidden="true" /></button>
                 <button
                   v-if="isCadProject(p)" type="button" class="icon-btn primary" title="繼續編輯" aria-label="繼續編輯"
                   :disabled="restoring" @click.stop="continueEditing(p)"
-                >
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                  </svg>
-                </button>
+                ><Icon icon="mdi:pencil-outline" width="18" aria-hidden="true" /></button>
               </div>
             </div>
           </div>
         </article>
-      </div>
+        </div>
+      </section>
+      </template>
     </div>
 
-    <!-- 詳情 -->
-    <div v-if="openProject" class="overlay" @click.self="closeDetail">
-      <div ref="detailPanel" class="panel" role="dialog" aria-modal="true" :aria-label="openProject.title" tabindex="-1">
-        <header class="panel-head">
-          <input
-            v-if="renaming" ref="titleInput" v-model="titleDraft" class="title-input" maxlength="60" aria-label="設計名稱"
-            @keydown.enter.prevent="saveRename(openProject)" @keydown.esc.stop.prevent="renaming = false" @blur="saveRename(openProject)"
-          />
-          <h2 v-else class="panel-title">
-            {{ openProject.title }}
-            <button
-              v-if="openProject.isOwner" type="button" class="rename-btn" title="改名" aria-label="改名"
-              @click="startRename(openProject)"
-            ><Icon icon="mdi:pencil-outline" aria-hidden="true" /></button>
-          </h2>
-          <button type="button" class="x" aria-label="關閉" @click="closeDetail"><Icon icon="mdi:close" aria-hidden="true" /></button>
+    <!-- 詳情：獨立頁 /designs/:id -->
+    <div v-else class="db-page-body detail" :class="{ 'has-drawer': hasRoomsBox }">
+      <div v-if="loading" aria-busy="true">
+        <div class="skeleton sk-line"></div>
+        <div class="skeleton sk-stage"></div>
+      </div>
+      <div v-else-if="!openProject" class="empty-state">
+        <span class="empty-ico" aria-hidden="true"><Icon icon="mdi:file-hidden" /></span>
+        <p class="empty-title">找不到這個設計</p>
+        <p class="empty-hint">可能已經刪除，或你沒有權限查看。</p>
+        <router-link to="/designs" class="db-btn db-btn--sm"><Icon icon="mdi:arrow-left" aria-hidden="true" />回我的設計</router-link>
+      </div>
+
+      <template v-else>
+        <header class="detail-head">
+          <button type="button" class="back-btn" @click="closeDetail"><Icon icon="mdi:arrow-left" aria-hidden="true" /> 我的設計</button>
+          <div class="detail-title-row">
+            <div class="detail-title-wrap">
+              <input
+                v-if="renaming" ref="titleInput" v-model="titleDraft" class="title-input" maxlength="60" aria-label="設計名稱"
+                @keydown.enter.prevent="saveRename(openProject)" @keydown.esc.stop.prevent="renaming = false" @blur="saveRename(openProject)"
+              />
+              <h1 v-else class="detail-title">
+                {{ openProject.title }}
+                <button
+                  v-if="openProject.isOwner" type="button" class="rename-btn" title="改名" aria-label="改名"
+                  @click="startRename(openProject)"
+                ><Icon icon="mdi:pencil-outline" aria-hidden="true" /></button>
+              </h1>
+              <p class="card-meta detail-meta">
+                <span v-if="!openProject.isOwner"><Icon icon="mdi:account-multiple-outline" aria-hidden="true" /> 共編</span>
+                <span v-if="projectStatus(openProject)"><Icon icon="mdi:progress-check" aria-hidden="true" /> {{ projectStatus(openProject).text }}</span>
+                <span v-if="openProject.area"><Icon icon="mdi:ruler-square" aria-hidden="true" /> {{ fmt(openProject.area) }} m²</span>
+                <span v-if="openProject.quotedCount"><Icon icon="mdi:cash-multiple" aria-hidden="true" /> NT$ {{ openProject.budget.toLocaleString() }}</span>
+                <span><Icon icon="mdi:clock-outline" aria-hidden="true" /> {{ relTime(openProject.cover.timestamp) }}</span>
+              </p>
+            </div>
+            <div class="detail-actions">
+              <button
+                v-if="isCadProject(openProject)" type="button" class="db-btn db-btn--sm"
+                :disabled="restoring" @click="continueEditing(openProject)"
+              ><Icon :icon="restoring ? 'mdi:loading' : 'mdi:pencil-outline'" :class="{ spin: restoring }" aria-hidden="true" />{{ restoring ? '載入中…' : '繼續編輯' }}</button>
+              <button v-if="openProject.isOwner" type="button" class="db-btn db-btn--ghost db-btn--sm" @click="openShare(openProject)"><Icon icon="mdi:share-variant-outline" aria-hidden="true" />分享</button>
+              <button
+                v-if="openProject.isOwner" type="button" class="icon-btn danger" title="刪除整個設計" aria-label="刪除整個設計"
+                :disabled="deleting" @click="deleteProject(openProject)"
+              ><Icon icon="mdi:trash-can-outline" width="18" aria-hidden="true" /></button>
+              <button v-else type="button" class="link-btn" @click="leaveProject(openProject)"><Icon icon="mdi:logout" aria-hidden="true" /> 退出共編</button>
+            </div>
+          </div>
         </header>
 
-        <div v-if="openProject.spaces.length > 1" class="tabs">
-          <button
-            v-for="s in openProject.spaces" :key="s.id" type="button"
-            :class="['tab', { on: s.id === activeSpace?.id }]" @click="pickSpace(s)"
-          >{{ s.name }}</button>
-        </div>
-
-        <div v-if="activeRender" class="panel-body">
+        <div v-if="activeRender" :class="['detail-body', { 'no-side': !hasRoomsBox }]">
           <div class="viewer">
             <div class="stage">
               <img v-if="imgOk(mainImage)" :src="mainImage" @error="markBad(mainImage)" alt="" :class="['main-img', { cover: mainImage === activeRender.generated_image_url }]" title="點擊放大" @click="zoomed = true" />
@@ -530,35 +656,70 @@ function reuseDesign(r) {
             </div>
           </div>
 
+          <aside class="side">
+            <!-- 空間清單（含整層平面圖）：桌機在右欄，手機收進底部常駐抽屜 -->
+            <section v-if="hasRoomsBox" :class="['rooms-box', { open: drawerOpen }]" aria-label="空間">
+              <button type="button" class="drawer-bar" :aria-expanded="drawerOpen" @click="drawerOpen = !drawerOpen">
+                <Icon icon="mdi:floor-plan" aria-hidden="true" />
+                <span class="drawer-now">{{ activeSpace.name }}</span>
+                <span class="drawer-count">{{ openProject.totalRooms ? `${openProject.doneRooms} / ${openProject.totalRooms} 間` : `${openProject.spaces.length} 個空間` }}</span>
+                <Icon icon="mdi:chevron-up" class="chev" aria-hidden="true" />
+              </button>
+              <div class="rooms-content">
+                <h2 class="side-title">
+                  <Icon icon="mdi:floor-plan" aria-hidden="true" /> 空間
+                  <span class="count">{{ openProject.totalRooms ? `${openProject.doneRooms} / ${openProject.totalRooms} 間完成` : `${openProject.spaces.length} 個` }}</span>
+                </h2>
+                <div
+                  v-if="planMarkup(openProject, activeSpace.id)" class="plan-board"
+                  title="點已設計的房間切換" @click="onPlanClick" v-html="planMarkup(openProject, activeSpace.id)"
+                ></div>
+                <ul class="rooms">
+                  <li v-for="s in openProject.spaces" :key="s.id">
+                    <button type="button" :class="['room', { on: s.id === activeSpace.id }]" :aria-current="s.id === activeSpace.id" @click="pickSpace(s)">
+                      <img v-if="imgOk(s.renders[0].generated_image_url)" :src="s.renders[0].generated_image_url" alt="" class="room-thumb" @error="markBad(s.renders[0].generated_image_url)" />
+                      <span v-else class="room-thumb"></span>
+                      <span class="room-text">
+                        <strong>{{ s.name }}</strong>
+                        <small>{{ [roomArea(s) && `${fmt(roomArea(s))} m²`, `${s.renders.length} 版`].filter(Boolean).join(' · ') }}</small>
+                      </span>
+                      <span v-if="quoteOf(s.renders[0])" class="room-budget">NT$ {{ quotationTotal(quoteOf(s.renders[0])).toLocaleString() }}</span>
+                    </button>
+                  </li>
+                </ul>
+                <p v-if="openProject.totalRooms > openProject.doneRooms" class="rooms-todo">
+                  <Icon icon="mdi:information-outline" aria-hidden="true" />
+                  還有 {{ openProject.totalRooms - openProject.doneRooms }} 間沒設計{{ isCadProject(openProject) ? '，按「繼續編輯」接著做' : '' }}
+                </p>
+              </div>
+            </section>
+
           <div class="info">
+            <h2 class="info-title">{{ activeSpace.name }}</h2>
             <p class="prompt">{{ activeRender.text_prompt || '（無描述）' }}</p>
             <p class="meta">
-              {{ [activeSpace.name, dimLines.at(-1)?.replace(/^[^：]*：/, ''), styleLabel(activeRender)].filter(Boolean).join(' · ') }}
-              <span class="card-time">{{ formatTime(activeRender.timestamp) }}</span>
+              <span v-if="dimLines.length"><Icon icon="mdi:ruler-square" aria-hidden="true" /> {{ dimLines.at(-1).replace(/^[^：]*：/, '') }}</span>
+              <span v-if="styleLabel(activeRender)"><Icon icon="mdi:palette-outline" aria-hidden="true" /> {{ styleLabel(activeRender) }}</span>
+              <span><Icon icon="mdi:clock-outline" aria-hidden="true" /> {{ formatTime(activeRender.timestamp) }}</span>
             </p>
 
             <div class="actions">
-              <button
-                v-if="isCadProject(openProject)" type="button" class="db-btn db-btn--sm"
-                :disabled="restoring" @click="continueEditing(openProject)"
-              >{{ restoring ? '載入中…' : '繼續編輯' }}</button>
-              <button type="button" class="db-btn db-btn--ghost db-btn--sm" @click="reuseDesign(activeRender)">再設計一次</button>
-              <button v-if="openProject.isOwner" type="button" class="db-btn db-btn--ghost db-btn--sm" @click="openShare(openProject)">分享</button>
-              <button v-if="openProject.isOwner" type="button" class="link-btn" :disabled="deleting" @click="deleteRender(activeRender)">刪除這張</button>
-              <button v-else type="button" class="link-btn" @click="leaveProject(openProject)">退出共編</button>
+              <button type="button" class="db-btn db-btn--ghost db-btn--sm" @click="reuseDesign(activeRender)"><Icon icon="mdi:refresh" aria-hidden="true" />再設計一次</button>
+              <button v-if="openProject.isOwner" type="button" class="link-btn" :disabled="deleting" @click="deleteRender(activeRender)"><Icon icon="mdi:trash-can-outline" aria-hidden="true" /> 刪除這張</button>
             </div>
 
             <div class="quotation">
               <button
                 v-if="!qState(activeRender).data && !qState(activeRender).loading" type="button"
                 class="db-btn db-btn--ghost db-btn--sm" @click="loadQuotation(activeRender)"
-              >查看家具預算</button>
-              <p v-if="qState(activeRender).loading" class="q-hint" role="status">正在辨識畫面中的家具…約需 30 秒</p>
+              ><Icon icon="mdi:calculator-variant-outline" aria-hidden="true" />查看家具預算</button>
+              <p v-if="qState(activeRender).loading" class="q-hint" role="status"><Icon icon="mdi:loading" class="spin" aria-hidden="true" /> 正在辨識畫面中的家具…約需 30 秒</p>
               <p v-else-if="qState(activeRender).error" class="db-error">{{ qState(activeRender).error }}</p>
               <details v-else-if="qState(activeRender).data" class="q-box">
                 <summary>
-                  <span>家具預算</span>
+                  <span><Icon icon="mdi:cash-multiple" aria-hidden="true" /> 家具預算</span>
                   <strong>NT$ {{ quotationTotal(qState(activeRender).data).toLocaleString() }}</strong>
+                  <Icon icon="mdi:chevron-down" class="chev" aria-hidden="true" />
                 </summary>
                 <ul class="q-list">
                   <li v-for="(item, idx) in qState(activeRender).data.furniture_list" :key="idx" class="q-item">
@@ -580,53 +741,87 @@ function reuseDesign(r) {
               </details>
             </div>
           </div>
+          </aside>
         </div>
-      </div>
+      </template>
     </div>
 
     <!-- 分享與共編（只有擁有者） -->
     <div v-if="shareOpen" class="overlay" @click.self="shareOpen = false">
       <div ref="sharePanel" tabindex="-1" class="panel share-panel" role="dialog" aria-modal="true" :aria-label="`分享 ${shareProject?.title}`">
-        <header class="panel-head">
-          <h2>分享「{{ shareProject?.title }}」</h2>
+        <header class="panel-head share-top">
+          <span class="share-top-ico" aria-hidden="true"><Icon icon="mdi:share-variant-outline" /></span>
+          <div class="share-top-text">
+            <h2>分享設計</h2>
+            <p>{{ shareProject?.title }}</p>
+          </div>
           <button type="button" class="x" aria-label="關閉" @click="shareOpen = false"><Icon icon="mdi:close" aria-hidden="true" /></button>
         </header>
         <p v-if="shareError" class="db-error">{{ shareError }}</p>
         <div v-if="sharing" class="share-body">
-          <section v-for="k in shareKinds" :key="k.key" class="share-card">
+          <section v-for="k in shareKinds" :key="k.key" :class="['share-card', { on: sharing[k.token] }]">
             <div class="share-head">
-              <span class="share-ico" aria-hidden="true">{{ k.icon }}</span>
-              <div>
+              <span class="share-ico" aria-hidden="true"><Icon :icon="k.icon" /></span>
+              <div class="share-text">
                 <strong>{{ k.title }}</strong>
                 <p>{{ k.hint }}</p>
               </div>
+              <span :class="['share-state', { on: sharing[k.token] }]">{{ sharing[k.token] ? '已啟用' : '未啟用' }}</span>
             </div>
             <button
-              v-if="!sharing[k.token]" type="button" class="db-btn db-btn--sm share-create"
+              v-if="!sharing[k.token]" type="button" class="db-btn db-btn--ghost db-btn--sm share-create"
               :disabled="shareBusy" @click="toggleShare(k, true)"
-            >建立連結</button>
+            ><Icon icon="mdi:link-plus" aria-hidden="true" />建立連結</button>
             <template v-else>
               <div class="share-link">
+                <Icon icon="mdi:link-variant" class="share-link-ico" aria-hidden="true" />
                 <input readonly :value="linkOf(k)" aria-label="連結" @focus="$event.target.select()" />
-                <button type="button" class="db-btn db-btn--sm" @click="copyLink(k)"><template v-if="copied === k.key"><Icon icon="mdi:check" aria-hidden="true" /> 已複製</template><template v-else>複製連結</template></button>
+                <button type="button" :class="['copy-btn', { done: copied === k.key }]" @click="copyLink(k)">
+                  <Icon :icon="copied === k.key ? 'mdi:check' : 'mdi:content-copy'" aria-hidden="true" />
+                  {{ copied === k.key ? '已複製' : '複製' }}
+                </button>
               </div>
-              <button type="button" class="link-btn share-stop" :disabled="shareBusy" @click="stopShare(k)">停用這個連結</button>
+              <div class="share-tools">
+                <a v-if="k.key === 'share'" :href="linkOf(k)" target="_blank" rel="noopener" class="tool-btn">
+                  <Icon icon="mdi:open-in-new" aria-hidden="true" /> 預覽
+                </a>
+                <button v-if="canNativeShare" type="button" class="tool-btn" @click="nativeShare(k)">
+                  <Icon icon="mdi:export-variant" aria-hidden="true" /> 傳送給…
+                </button>
+                <button type="button" class="tool-btn danger" :disabled="shareBusy" @click="stopShare(k)">
+                  <Icon icon="mdi:link-variant-off" aria-hidden="true" /> 停用連結
+                </button>
+              </div>
             </template>
           </section>
 
           <section v-if="sharing.invite_token || sharing.members.length" class="share-card">
-            <strong>已加入的共編者（{{ sharing.members.length }}）</strong>
-            <p v-if="!sharing.members.length" class="share-empty">還沒有人加入，把上面的邀請連結傳給對方吧。</p>
-            <ul v-else class="members">
+            <div class="members-head">
+              <strong><Icon icon="mdi:account-group-outline" aria-hidden="true" /> 成員</strong>
+              <span class="count">{{ sharing.members.length + 1 }} 人</span>
+            </div>
+            <ul class="members">
+              <li>
+                <span class="avatar owner" aria-hidden="true">{{ (user?.email || '我')[0].toUpperCase() }}</span>
+                <span class="member-name">{{ user?.email || '你' }}</span>
+                <span class="role owner"><Icon icon="mdi:crown-outline" aria-hidden="true" /> 擁有者</span>
+              </li>
               <li v-for="m in sharing.members" :key="m.user_id">
                 <span class="avatar" aria-hidden="true">{{ (m.email || '?')[0].toUpperCase() }}</span>
                 <span class="member-name">{{ m.email || m.user_id.slice(0, 8) }}</span>
-                <button type="button" class="link-btn" :disabled="shareBusy" @click="removeMember(m)">移除</button>
+                <span class="role">共編</span>
+                <button
+                  type="button" class="member-del" :disabled="shareBusy" title="移除成員" :aria-label="`移除 ${m.email || '成員'}`"
+                  @click="removeMember(m)"
+                ><Icon icon="mdi:account-remove-outline" aria-hidden="true" /></button>
               </li>
             </ul>
+            <p v-if="!sharing.members.length" class="share-empty"><Icon icon="mdi:information-outline" aria-hidden="true" /> 還沒有人加入，把上面的邀請連結傳給對方吧。</p>
           </section>
         </div>
-        <p v-else-if="!shareError" class="q-hint" aria-busy="true">載入中…</p>
+        <div v-else-if="!shareError" class="share-body" aria-busy="true">
+          <div v-for="n in 2" :key="n" class="share-card skeleton share-sk"></div>
+        </div>
       </div>
     </div>
 
@@ -657,27 +852,100 @@ function reuseDesign(r) {
 .count { font-size: 0.85rem; color: var(--db-text-soft); font-style: normal; }
 .err { margin: 0 0 1rem; }
 .shared-tag {
-  position: absolute; top: 10px; left: 10px; padding: 0.15rem 0.6rem; border-radius: var(--db-radius-pill);
+  position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 0.25rem;
+  padding: 0.15rem 0.6rem; border-radius: var(--db-radius-pill);
   background: rgba(255, 255, 255, 0.92); font-size: 0.75rem; color: var(--db-text);
 }
-.share-panel { width: min(520px, 100%); }
-.share-body { display: flex; flex-direction: column; gap: 0.9rem; }
-.share-card { display: flex; flex-direction: column; gap: 0.7rem; padding: 1rem 1.1rem; border: 1px solid var(--db-line); border-radius: var(--db-radius-chip); background: #fff; }
-.share-head { display: flex; gap: 0.8rem; align-items: flex-start; }
-.share-head p { margin: 0.2rem 0 0; font-size: 0.85rem; line-height: 1.5; color: var(--db-text-soft); }
-.share-ico { display: grid; place-items: center; flex: 0 0 40px; height: 40px; border-radius: 50%; background: var(--db-chip-soft); font-size: 1.15rem; }
-.share-create { align-self: flex-start; }
-.share-link { display: flex; gap: 0.5rem; }
-.share-link input { flex: 1; min-width: 0; padding: 0.5rem 0.7rem; border: 1px solid #d8d4cb; border-radius: 8px; background: var(--db-chip-soft); font-size: 0.85rem; }
-.share-stop { align-self: flex-start; padding: 0; }
-.share-empty { margin: 0; font-size: 0.85rem; color: var(--db-text-soft); }
-.members { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
-.members li { display: flex; align-items: center; gap: 0.6rem; font-size: 0.9rem; }
-.member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.avatar { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--db-accent); color: var(--db-on-accent); font-size: 0.85rem; flex-shrink: 0; }
 
-.empty-state { text-align: center; color: var(--db-text-soft); padding: 4rem 0; }
+/* ── 分享面板 ── */
+.share-panel { width: min(540px, 100%); background: var(--db-paper); }
+.share-top { justify-content: flex-start; }
+.share-top-ico {
+  display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: 50%;
+  background: var(--db-ink); color: #fff; font-size: 1.25rem;
+}
+.share-top-text { flex: 1; min-width: 0; }
+.share-top-text p { margin: 0.1rem 0 0; font-size: 0.85rem; color: var(--db-text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-body { display: flex; flex-direction: column; gap: 0.8rem; }
+.share-card {
+  display: flex; flex-direction: column; gap: 0.8rem; padding: 1rem 1.1rem;
+  border: 1px solid var(--db-line); border-radius: var(--db-radius-chip); background: #fff;
+  transition: border-color 0.16s, box-shadow 0.16s;
+}
+.share-card.on { border-color: var(--db-accent-deep); box-shadow: 0 2px 10px rgba(28, 24, 18, 0.06); }
+.share-sk { height: 116px; border: 0; }
+.share-head { display: flex; gap: 0.8rem; align-items: flex-start; }
+.share-text { flex: 1; min-width: 0; }
+.share-text p { margin: 0.2rem 0 0; font-size: 0.83rem; line-height: 1.55; color: var(--db-text-soft); }
+.share-ico {
+  display: grid; place-items: center; flex: 0 0 40px; height: 40px; border-radius: 12px;
+  background: var(--db-chip); color: var(--db-accent-ink); font-size: 1.3rem;
+}
+.share-card.on .share-ico { background: var(--db-ink); color: #fff; }
+.share-state {
+  flex: none; padding: 0.15rem 0.6rem; border-radius: var(--db-radius-pill);
+  background: var(--db-chip-soft); color: var(--db-placeholder); font-size: 0.75rem;
+}
+.share-state.on { background: #e8f1ea; color: var(--db-ok); }
+.share-create { align-self: flex-start; }
+.share-link {
+  display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.3rem 0.3rem 0.75rem;
+  border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill); background: var(--db-chip-soft);
+}
+.share-link:focus-within { border-color: var(--db-accent-deep); box-shadow: 0 0 0 3px var(--db-accent-soft); }
+.share-link-ico { color: var(--db-text-soft); }
+.share-link input {
+  flex: 1; min-width: 0; padding: 0.35rem 0; border: 0; background: none; outline: none;
+  font-size: 0.85rem; color: var(--db-text); text-overflow: ellipsis;
+}
+.copy-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem; flex: none; min-height: 36px; padding: 0 0.95rem;
+  border: 0; border-radius: var(--db-radius-pill); background: var(--db-ink); color: #fff;
+  font: inherit; font-size: 0.85rem; cursor: pointer; transition: background 0.16s;
+}
+.copy-btn:hover { background: #4a4a4a; }
+.copy-btn.done { background: var(--db-ok); }
+.share-tools { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.tool-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem; min-height: 32px; padding: 0 0.75rem;
+  border: 1px solid var(--db-line); border-radius: var(--db-radius-pill); background: #fff;
+  color: var(--db-text-soft); font: inherit; font-size: 0.8rem; text-decoration: none; cursor: pointer;
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.tool-btn:hover:not(:disabled) { color: var(--db-text); border-color: var(--db-line-strong); background: var(--db-chip-soft); }
+.tool-btn.danger { margin-left: auto; }
+.tool-btn.danger:hover:not(:disabled) { color: var(--db-danger); border-color: var(--db-danger); background: var(--db-danger-soft); }
+.tool-btn:disabled { opacity: 0.5; cursor: wait; }
+.members-head { display: flex; align-items: center; justify-content: space-between; }
+.members-head strong { display: inline-flex; align-items: center; gap: 0.35rem; }
+.share-empty { margin: 0; font-size: 0.83rem; color: var(--db-text-soft); display: flex; gap: 0.35rem; align-items: center; }
+.members { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.members li { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0; font-size: 0.88rem; border-top: 1px solid var(--db-chip-soft); }
+.members li:first-child { border-top: 0; padding-top: 0; }
+.member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--db-accent); color: var(--db-on-accent); font-size: 0.85rem; flex-shrink: 0; }
+.avatar.owner { background: var(--db-ink); color: #fff; }
+.role {
+  flex: none; display: inline-flex; align-items: center; gap: 0.2rem; padding: 0.1rem 0.55rem;
+  border-radius: var(--db-radius-pill); background: var(--db-chip-soft); color: var(--db-text-soft); font-size: 0.75rem;
+}
+.role.owner { background: var(--db-chip); color: var(--db-accent-ink); }
+.member-del {
+  display: grid; place-items: center; width: 34px; height: 34px; flex: none; border: 0; border-radius: 50%;
+  background: none; color: var(--db-text-soft); font-size: 1.1rem; cursor: pointer;
+}
+.member-del:hover:not(:disabled) { background: var(--db-danger-soft); color: var(--db-danger); }
+
+.empty-state { display: flex; flex-direction: column; align-items: center; text-align: center; color: var(--db-text-soft); padding: 4rem 0; }
+.empty-ico {
+  display: grid; place-items: center; width: 72px; height: 72px; margin-bottom: 0.8rem; border-radius: 50%;
+  background: var(--db-chip-soft); color: var(--db-accent-ink); font-size: 2.2rem;
+}
+.empty-title { margin: 0 0 0.3rem; font-family: var(--db-font-display); font-style: italic; font-size: 1.2rem; color: var(--db-text); }
 .empty-hint { font-size: 0.88rem; color: var(--db-placeholder); margin: 0 0 1rem; }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 1.25rem; }
 .card {
@@ -686,11 +954,12 @@ function reuseDesign(r) {
   transition: transform 0.16s, box-shadow 0.16s, border-color 0.16s;
 }
 .card:hover { transform: translateY(-3px); box-shadow: var(--db-shadow-soft); border-color: var(--db-accent); }
-.card.skeleton {
-  aspect-ratio: 4 / 3.4; cursor: default;
+.skeleton {
+  cursor: default;
   background: linear-gradient(90deg, #f1efea, #f8f6f2, #f1efea); background-size: 200% 100%;
   animation: sh 1.2s infinite;
 }
+.card.skeleton { aspect-ratio: 4 / 3.4; }
 @keyframes sh { to { background-position: -200% 0; } }
 
 .card-img-wrap { position: relative; aspect-ratio: 4 / 3; background: var(--db-chip-soft); display: flex; gap: 2px; }
@@ -709,7 +978,7 @@ function reuseDesign(r) {
 }
 .status.done { background: rgba(46, 125, 80, 0.9); }
 .status.wip { background: rgba(190, 120, 20, 0.9); }
-.budget { margin: 0.2rem 0 0; font-size: 0.95rem; font-weight: 600; color: var(--db-text); font-variant-numeric: tabular-nums; }
+.budget { display: flex; align-items: center; gap: 0.3rem; margin: 0.2rem 0 0; font-size: 0.95rem; font-weight: 600; color: var(--db-text); font-variant-numeric: tabular-nums; }
 .card-actions { display: flex; gap: 0.5rem; }
 .icon-btn {
   display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #d8d4cb; border-radius: 50%;
@@ -731,80 +1000,150 @@ function reuseDesign(r) {
 
 .card-body { padding: 0.9rem 1.1rem 1.1rem; display: flex; flex-direction: column; gap: 0.3rem; }
 .card-title { margin: 0; font-size: 1rem; color: var(--db-text); line-height: 1.4; }
-.card-meta { margin: 0; font-size: 0.82rem; color: var(--db-text-soft); }
+.card-meta { margin: 0; font-size: 0.82rem; color: var(--db-text-soft); display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; }
+.card-meta:empty { display: none; }
+.card-meta span, .card-time { display: inline-flex; align-items: center; gap: 0.25rem; }
 .card-time { font-size: 0.75rem; color: var(--db-text-soft); }
+.del-btn { display: grid; place-items: center; font-size: 1.05rem; }
+.no-match { display: flex; justify-content: center; align-items: center; gap: 0.4rem; }
 
-.overlay {
-  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 1.5rem;
-  background: rgba(0, 0, 0, 0.55);
+/* ── 列表：篩選、時間分段、整層平面圖欄 ── */
+.seg { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-pill); background: #fff; }
+.seg-btn {
+  min-height: 32px; padding: 0 0.85rem; border: 0; border-radius: var(--db-radius-pill);
+  background: none; color: var(--db-text-soft); font: inherit; font-size: 0.85rem; cursor: pointer;
 }
-.panel {
-  width: min(1100px, 100%); max-height: 100%; overflow: auto;
-  background: var(--db-card); border-radius: var(--db-radius-card); box-shadow: var(--db-shadow-card);
-  padding: 1.25rem 1.5rem 1.75rem;
+.seg-btn:hover { color: var(--db-text); }
+.seg-btn.on { background: var(--db-ink); color: #fff; }
+.group + .group { margin-top: 2rem; }
+.group-title {
+  display: flex; align-items: baseline; gap: 0.5rem; margin: 0 0 0.8rem;
+  font-family: var(--db-font-display); font-style: italic; font-weight: 500; font-size: 1.1rem; color: var(--db-text);
 }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.9rem; }
-.panel-head h2 {
-  margin: 0; font-family: var(--db-font-display); font-style: italic; font-weight: 500;
-  font-size: 1.4rem; color: var(--db-text);
+.plan-col {
+  flex: 0 0 40%; display: grid; place-items: center; padding: 0.6rem; box-sizing: border-box;
+  background: #fff; border-left: 1px solid var(--db-line);
 }
-.panel:focus { outline: none; }
-.panel-title { display: flex; align-items: center; gap: 0.4rem; }
+.plan-col :deep(svg) { width: 100%; height: 100%; display: block; }
+.plan-col :deep(.plan-name) { display: none; }   /* 卡片太小，房名糊成一團；顏色就是進度 */
+
+/* 平面圖上色：做完 = 灰褐、目前這間 = 深色（卡片與詳情共用） */
+.plan-col :deep(.room-rect.is-done .room-floor),
+.plan-board :deep(.room-rect.is-done .room-floor) { fill: var(--db-accent); }
+.plan-board :deep(.room-rect.is-active .room-floor) { fill: var(--db-accent-ink); }
+.plan-board :deep(.room-rect.is-active .plan-name) { fill: #fff; }
+
+/* ── 詳情頁 ── */
+.detail { padding-bottom: 3rem; }
+.sk-line { height: 2.2rem; width: 40%; margin-bottom: 1.2rem; border-radius: 8px; }
+.sk-stage { aspect-ratio: 16 / 9; border-radius: var(--db-radius-chip); }
+.back-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem; margin: 0 0 0.6rem -0.5rem; padding: 0.35rem 0.5rem;
+  border: 0; border-radius: var(--db-radius-pill); background: none; color: var(--db-text-soft);
+  font: inherit; font-size: 0.88rem; cursor: pointer;
+}
+.back-btn:hover { background: var(--db-chip-soft); color: var(--db-text); }
+.detail-head { margin-bottom: 1.4rem; }
+.detail-title-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.detail-title-wrap { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.detail-title {
+  display: flex; align-items: center; gap: 0.3rem; margin: 0;
+  font-family: var(--db-font-display); font-style: italic; font-weight: 500; font-size: 1.8rem; line-height: 1.25; color: var(--db-text);
+}
+.detail-meta { font-size: 0.85rem; }
+.detail-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.icon-btn.danger:hover:not(:disabled) { color: var(--db-danger); border-color: var(--db-danger); background: var(--db-danger-soft); }
+.detail-actions .icon-btn { width: 42px; height: 42px; }
+
+.detail-body { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); gap: 1.75rem; align-items: start; }
+.detail-body.no-side { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+.side { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
+
+.rooms-box { border: 1px solid var(--db-line); border-radius: var(--db-radius-chip); background: #fff; overflow: hidden; }
+.drawer-bar { display: none; }
+.rooms-content { padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.8rem; }
+.side-title { display: flex; align-items: center; gap: 0.35rem; margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--db-text); }
+.side-title .count { margin-left: auto; font-weight: 400; }
+.plan-board { padding: 0.5rem; border-radius: 8px; background: var(--db-chip-soft); }
+.plan-board :deep(svg) { width: 100%; height: auto; max-height: 260px; display: block; }
+.plan-board :deep(.room-rect.is-done) { cursor: pointer; }
+.plan-board :deep(.room-rect.is-done:not(.is-active):hover .room-floor) { fill: var(--db-accent-deep); }
+.plan-board :deep(.plan-name) { font-size: 26px; stroke-width: 5px; transform: translateY(14px); }
+.rooms { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.room {
+  display: flex; align-items: center; gap: 0.7rem; width: 100%; padding: 0.4rem; border: 1px solid transparent;
+  border-radius: 10px; background: none; font: inherit; text-align: left; cursor: pointer; transition: background 0.16s, border-color 0.16s;
+}
+.room:hover { background: var(--db-chip-soft); }
+.room.on { border-color: var(--db-accent-deep); background: var(--db-chip-soft); }
+.room-thumb { flex: none; width: 56px; height: 42px; border-radius: 6px; object-fit: cover; background: var(--db-chip); }
+.room-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.room-text strong { font-size: 0.9rem; font-weight: 600; color: var(--db-text); }
+.room-text small { font-size: 0.75rem; color: var(--db-text-soft); }
+.room-budget { flex: none; font-size: 0.8rem; color: var(--db-text); font-variant-numeric: tabular-nums; }
+.rooms-todo { display: flex; gap: 0.35rem; align-items: flex-start; margin: 0; font-size: 0.8rem; line-height: 1.5; color: var(--db-text-soft); }
+.info-title { margin: 0; font-family: var(--db-font-display); font-style: italic; font-weight: 500; font-size: 1.3rem; color: var(--db-text); }
+
 .rename-btn {
   display: grid; place-items: center; width: 36px; height: 36px; border: none; border-radius: 50%;
   background: none; color: var(--db-text-soft); font-size: 1rem; font-style: normal; cursor: pointer;
 }
 .rename-btn:hover { background: var(--db-chip-soft); color: var(--db-text); }
 .title-input {
-  flex: 1; min-width: 0; padding: 0.3rem 0.6rem; border: 1px solid var(--db-accent-deep); border-radius: 8px;
-  font-family: var(--db-font-display); font-style: italic; font-size: 1.3rem; color: var(--db-text);
+  width: 100%; box-sizing: border-box; padding: 0.3rem 0.6rem; border: 1px solid var(--db-accent-deep); border-radius: 8px;
+  font-family: var(--db-font-display); font-style: italic; font-size: 1.6rem; color: var(--db-text);
 }
 .title-input:focus { outline: none; box-shadow: 0 0 0 3px var(--db-accent-soft); }
-.x { border: 0; background: none; font-size: 1.1rem; cursor: pointer; color: var(--db-text-soft); }
 
-.tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
-.tab {
-  padding: 0.35rem 1rem; border: 1px solid #d8d4cb; border-radius: var(--db-radius-pill);
-  background: #fff; color: var(--db-text); font-size: 0.9rem; cursor: pointer;
+/* ── 分享彈窗外框 ── */
+.overlay {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 1.5rem;
+  background: rgba(0, 0, 0, 0.55);
 }
-.tab.on { background: var(--db-accent); border-color: var(--db-accent); color: var(--db-on-accent); }
+.panel {
+  max-height: 100%; overflow: auto;
+  background: var(--db-card); border-radius: var(--db-radius-card); box-shadow: var(--db-shadow-card);
+  padding: 1.25rem 1.5rem 1.75rem;
+}
+.panel:focus { outline: none; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.9rem; }
+.panel-head h2 {
+  margin: 0; font-family: var(--db-font-display); font-style: italic; font-weight: 500;
+  font-size: 1.4rem; color: var(--db-text);
+}
+.x { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 50%; background: none; font-size: 1.2rem; cursor: pointer; color: var(--db-text-soft); }
+.x:hover { background: var(--db-chip-soft); color: var(--db-text); }
 
-.panel-body { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 1.5rem; }
-.viewer { display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; align-self: start; position: sticky; top: 0; }
+/* ── 圖片檢視 ── */
+.viewer { display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; position: sticky; top: 1rem; }
 .stage {
-  position: relative; aspect-ratio: 4 / 3; max-height: 70vh; width: 100%;
+  position: relative; aspect-ratio: 4 / 3; max-height: 72vh; width: 100%;
   border-radius: var(--db-radius-chip); background: #fff; border: 1px solid var(--db-line); overflow: hidden;
 }
 .main-img { width: 100%; height: 100%; object-fit: contain; display: block; cursor: zoom-in; }
 .main-img.cover { object-fit: cover; }
-.kinds { position: absolute; left: 10px; top: 10px; display: flex; gap: 2px; padding: 3px; border-radius: var(--db-radius-pill); background: rgba(255, 255, 255, 0.92); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15); }
-.versions { display: flex; gap: 0.5rem; overflow-x: auto; padding-bottom: 2px; }
+.kinds { position: absolute; left: 10px; top: 10px; display: flex; gap: 2px; padding: 3px; border-radius: var(--db-radius-pill); background: rgba(255, 255, 255, 0.94); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15); }
 .kind {
-  padding: 0.2rem 0.75rem; border: 0; border-radius: var(--db-radius-pill);
-  background: none; font-size: 0.8rem; cursor: pointer; color: var(--db-text);
+  padding: 0.25rem 0.8rem; border: 0; border-radius: var(--db-radius-pill);
+  background: none; font: inherit; font-size: 0.8rem; cursor: pointer; color: var(--db-text);
 }
-.kind.on { background: var(--db-accent); color: var(--db-on-accent); }
+.kind.on { background: var(--db-ink); color: #fff; }
+.versions { display: flex; gap: 0.5rem; overflow-x: auto; padding-bottom: 2px; }
+.ver { flex: 0 0 104px; padding: 0; border: 2px solid transparent; border-radius: 8px; background: none; cursor: pointer; text-align: center; }
+.ver.on { border-color: var(--db-accent-ink); }
+.ver img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 6px; display: block; }
+.ver span { font-size: 0.7rem; color: var(--db-text-soft); }
 .lightbox {
   position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 1rem;
   background: rgba(0, 0, 0, 0.85); cursor: zoom-out;
 }
 .lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; }
-.ver { flex: 0 0 104px; padding: 0; border: 2px solid transparent; border-radius: 8px; background: none; cursor: pointer; text-align: center; }
-.ver.on { border-color: var(--db-accent); }
-.ver img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 6px; display: block; }
-.ver span { font-size: 0.7rem; color: var(--db-text-soft); }
 
 .info { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
 .prompt { margin: 0; font-size: 0.98rem; line-height: 1.6; color: var(--db-text); }
-.style-tag {
-  align-self: flex-start; padding: 0.15rem 0.7rem; border-radius: var(--db-radius-pill);
-  background: var(--db-chip-soft); font-size: 0.8rem;
-}
-.desc { margin: 0; font-size: 0.85rem; line-height: 1.7; color: var(--db-text-soft); }
-.dims { margin: 0; padding: 0.6rem 0.9rem; list-style: none; border-radius: 8px; background: var(--db-chip-soft); font-size: 0.85rem; color: var(--db-text); display: flex; flex-direction: column; gap: 0.25rem; }
-.actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.4rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.4rem; }
 
-.q-hint { margin: 0; font-size: 0.85rem; color: var(--db-text-soft); }
+.q-hint { margin: 0; font-size: 0.85rem; color: var(--db-text-soft); display: flex; align-items: center; gap: 0.35rem; }
 .q-list { list-style: none; margin: 0 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 .q-item { display: flex; align-items: center; gap: 0.6rem; }
 .q-item-img { width: 36px; height: 36px; object-fit: contain; border-radius: 6px; background: var(--db-chip-soft); flex-shrink: 0; }
@@ -818,9 +1157,10 @@ function reuseDesign(r) {
   background: none; color: var(--db-text-soft); font-size: 1.2rem; cursor: pointer;
 }
 .q-fav:hover { background: var(--db-chip-soft); color: var(--db-text); }
-.q-fav.on { color: var(--db-accent); }
-.meta { margin: 0; font-size: 0.85rem; color: var(--db-text-soft); display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; }
-.link-btn { border: 0; background: none; padding: 0 0.4rem; font-size: 0.82rem; color: var(--db-text-soft); cursor: pointer; text-decoration: underline; }
+.q-fav.on { color: var(--db-accent-ink); }
+.meta { margin: 0; font-size: 0.85rem; color: var(--db-text-soft); display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; }
+.meta span { display: inline-flex; align-items: center; gap: 0.25rem; }
+.link-btn { display: inline-flex; align-items: center; gap: 0.25rem; border: 0; background: none; padding: 0 0.4rem; font-size: 0.82rem; color: var(--db-text-soft); cursor: pointer; text-decoration: underline; }
 .link-btn:hover { color: var(--db-danger); }
 .q-box { border-top: 1px dashed #e8e6e1; padding-top: 0.6rem; }
 .q-box summary {
@@ -828,31 +1168,57 @@ function reuseDesign(r) {
   font-size: 0.92rem; color: var(--db-text); list-style: none;
 }
 .q-box summary::-webkit-details-marker { display: none; }
-.q-box summary::after { content: '▾'; margin-left: 0.5rem; color: var(--db-text-soft); }
-.q-box[open] summary::after { content: '▴'; }
-.q-box summary span { flex: 1; }
+.q-box .chev { margin-left: 0.4rem; color: var(--db-text-soft); transition: transform 0.16s; }
+.q-box[open] .chev { transform: rotate(180deg); }
+.q-box summary span { flex: 1; display: inline-flex; align-items: center; gap: 0.35rem; }
 .q-box .q-list { margin: 0.7rem 0 0; }
 
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .designs { padding: 1.25rem 1rem 2.5rem; }
-  .panel-body { grid-template-columns: 1fr; }
+  .detail-body, .detail-body.no-side { grid-template-columns: 1fr; }
   .viewer { position: static; }
 }
-/* 手機：詳情改成全螢幕，標題列（含關閉）固定在上方；空間分頁單行橫滑 */
+
+/* 手機：空間清單變成底部常駐抽屜（平常一條摘要，點了往上展開） */
+@media (max-width: 700px) {
+  .detail { padding-inline: 1rem; }
+  .detail.has-drawer { padding-bottom: 5.5rem; }
+  .detail-title { font-size: 1.35rem; }
+  .detail-actions { width: 100%; }
+  .detail-actions .db-btn { flex: 1; }
+  .rooms-box {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    border: 0; border-top: 1px solid var(--db-line); border-radius: var(--db-radius-card) var(--db-radius-card) 0 0;
+    box-shadow: 0 -6px 24px rgba(28, 24, 18, 0.12);
+  }
+  .drawer-bar {
+    display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 56px; padding: 0 1.1rem;
+    border: 0; background: #fff; font: inherit; font-size: 0.92rem; color: var(--db-text); cursor: pointer;
+  }
+  .drawer-bar::before {
+    content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px;
+    border-radius: 2px; background: var(--db-line-strong);
+  }
+  .drawer-now { font-weight: 600; }
+  .drawer-count { margin-left: auto; font-size: 0.8rem; color: var(--db-text-soft); }
+  .drawer-bar .chev { transition: transform 0.2s; }
+  .rooms-box.open .drawer-bar .chev { transform: rotate(180deg); }
+  .rooms-content { display: none; max-height: 60vh; overflow-y: auto; padding-top: 0; }
+  .rooms-box.open .rooms-content { display: flex; }
+  .side-title { display: none; }
+}
+
 @media (max-width: 560px) {
   .overlay { padding: 0; place-items: stretch; }
-  .panel { width: 100%; height: 100%; max-height: none; border-radius: 0; padding: 0 1rem 1.5rem; }
-  .share-panel { height: auto; max-height: 100%; align-self: end; border-radius: var(--db-radius-card) var(--db-radius-card) 0 0; }
-  .panel-head { position: sticky; top: 0; z-index: 2; margin: 0 -1rem 0.75rem; padding: 0.6rem 0.5rem 0.6rem 1rem; background: var(--db-card); border-bottom: 1px solid var(--db-line); }
+  .share-panel { width: 100%; max-height: 100%; align-self: end; border-radius: var(--db-radius-card) var(--db-radius-card) 0 0; padding: 0 1rem 1.5rem; }
+  .panel-head { position: sticky; top: 0; z-index: 2; margin: 0 -1rem 0.75rem; padding: 0.6rem 0.5rem 0.6rem 1rem; background: var(--db-paper); border-bottom: 1px solid var(--db-line); }
   .panel-head h2 { font-size: 1.15rem; min-width: 0; }
-  .tabs { flex-wrap: nowrap; overflow-x: auto; margin: 0 -1rem 0.75rem; padding: 0 1rem 0.2rem; scrollbar-width: none; }
-  .tabs::-webkit-scrollbar { display: none; }
-  .tab { flex: none; }
+  .tool-btn, .copy-btn { min-height: 40px; }
   .ver { flex-basis: 84px; }
   .prompt { font-size: 0.9rem; }
   /* 觸控點擊範圍 */
   .icon-btn { width: 40px; height: 40px; }
   .del-btn { width: 40px; height: 40px; top: 6px; right: 6px; }
-  .x { display: grid; place-items: center; width: 44px; height: 44px; flex: none; font-size: 1.3rem; }
+  .x { width: 44px; height: 44px; font-size: 1.3rem; }
 }
 </style>

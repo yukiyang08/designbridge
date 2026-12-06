@@ -45,3 +45,43 @@ def test_pretrim_min_dim_scales_with_image_width():
              {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0, "polygon": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]]}]
     a, b = _pretrim_boxes(rooms, (12.0, 8.0))
     assert a[2] <= b[0] + 1e-6
+
+
+def test_icon_openings_assigned_to_touching_rooms(tmp_path, monkeypatch):
+    """CubiCasa 門符號在兩房之間的牆上 → 兩房都算；窗在左房外牆 → 只算左房；碎點不算。"""
+    import numpy as np
+
+    import designbridge.layout.cubicasa_walls as cw
+    from designbridge.layout.floorplan_openings import detect_icon_openings
+
+    win = np.zeros((800, 1240), bool)
+    door = np.zeros((800, 1240), bool)
+    door[300:390, 615:626] = True     # 中間隔牆上 0.9 m 的門
+    win[75:86, 200:400] = True        # 左房上緣外牆 2 m 的窗
+    win[500:503, 300:303] = True      # 雜點
+    monkeypatch.setattr(cw, "predict_opening_masks", lambda _p: (win, door))
+    windows, doors = detect_icon_openings(_plan(tmp_path), _rooms())
+    assert len(doors) == 1 and sorted(doors[0]["rooms"]) == [0, 1]
+    assert doors[0]["orientation"] == "vertical" and abs(doors[0]["width"] * 800 - 90) < 5
+    assert len(windows) == 1 and windows[0]["rooms"] == [0]
+    assert windows[0]["orientation"] == "horizontal"
+
+
+def test_svg_door_swings_into_its_room():
+    """門弧線畫在 swing_into_room_id 那一側，不是固定往上／往右。"""
+    import re
+
+    from designbridge.roomplan.schemas import DoorOpening, Rect, RoomInstance
+    from designbridge.roomplan.svg_render import render_room_plan_svg
+
+    top = RoomInstance(id="a", room_type="bedroom", rect=Rect(0, 0, 4, 3), target_area_m2=12, actual_area_m2=12, label_zh="", label_en="")
+    bottom = RoomInstance(id="b", room_type="living_room", rect=Rect(0, 3, 4, 3), target_area_m2=12, actual_area_m2=12, label_zh="", label_en="")
+
+    def leaf_end_y(swing):
+        door = DoorOpening(id="d", kind="interior", room_ids=["a", "b"], orientation="horizontal",
+                           x=2, y=3, width_m=0.9, swing_into_room_id=swing)
+        svg = render_room_plan_svg([top, bottom], [], [door], [], 4, 6, 24)
+        y1, y2 = re.search(r'<line x1="[\d.]+" y1="([\d.]+)" x2="[\d.]+" y2="([\d.]+)" stroke="#555555"', svg).groups()
+        return float(y2) - float(y1)
+
+    assert leaf_end_y("a") < 0 < leaf_end_y("b")

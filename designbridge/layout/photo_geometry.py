@@ -411,6 +411,14 @@ class PhotoFloorGeometry:
         wcoord = np.where(np.abs(proj[:, 2]) < 1e-9, 1e-9, proj[:, 2])
         return np.stack([proj[:, 0] / wcoord, proj[:, 1] / wcoord], axis=1)
 
+    def pixel_to_plan(self, uv: np.ndarray) -> np.ndarray:
+        """影像像素 (N,2) → 俯視座標 (N,2)；點要在地板上（消失線以下）才有意義。"""
+        pts = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
+        homo = np.concatenate([pts, np.ones((len(pts), 1))], axis=1)
+        proj = homo @ np.linalg.inv(self.homography).T
+        wcoord = np.where(np.abs(proj[:, 2]) < 1e-9, 1e-9, proj[:, 2])
+        return np.stack([proj[:, 0] / wcoord, proj[:, 1] / wcoord], axis=1)
+
     def horizon_v(self, u: np.ndarray | float) -> np.ndarray:
         """地板消失線在欄位 u 處的影像列 v。"""
         return _horizon_v_from_line(self.horizon, u, self.image_size[1])

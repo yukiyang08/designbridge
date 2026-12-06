@@ -32,6 +32,9 @@ class Config:
     ENABLE_CUBICASA_WALLS: bool = _flag("DESIGNBRIDGE_ENABLE_CUBICASA_WALLS", "true")
     CUBICASA_WEIGHTS: str = os.getenv("DESIGNBRIDGE_CUBICASA_WEIGHTS", "models/cubicasa/cubicasa_state.pt")
 
+    # 估價時另外比對北二高家具的二手品，接在新品候選後面（pricing/secondhand.py）
+    ENABLE_SECONDHAND: bool = _flag("DESIGNBRIDGE_ENABLE_SECONDHAND", "true")
+
     # Vertex 模式：不用 API key，改用 service-account JSON 驗證
     GOOGLE_GENAI_USE_VERTEXAI: bool = _flag("GOOGLE_GENAI_USE_VERTEXAI", "")
     GOOGLE_GENAI_FORCE_API_KEY: bool = _flag("GOOGLE_GENAI_FORCE_API_KEY", "")
@@ -62,6 +65,8 @@ class Config:
 
     KONTEXT_LORA_MODEL: str = "thedeoxen/FLUX.1-Kontext-dev-reference-depth-fusion-LORA"
     KONTEXT_PROVIDER: str = os.getenv("DESIGNBRIDGE_KONTEXT_PROVIDER", "fal-ai")
+    # 深度出圖失敗時拿 2D 平面圖餵 Kontext：實測幾乎原樣吐回平面圖（不是房間），預設關，改走純文字出圖
+    ENABLE_KONTEXT_FLOOR_PLAN_FALLBACK: bool = _flag("DESIGNBRIDGE_ENABLE_KONTEXT_FLOOR_PLAN_FALLBACK", "false")
 
 
     # ── Outpaint（環景擴圖）─────────────────────────────────────────────
@@ -155,6 +160,19 @@ class Config:
     # 換風格是否沿用上一張圖補算的深度（舊行為）：該深度在窗戶/遠牆是雜訊，預設關
     STYLE_SWAP_DEPTH_LOCK: bool = _flag("DESIGNBRIDGE_STYLE_SWAP_DEPTH_LOCK", "false")
     ADJUSTER_INPAINT_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_ADJUSTER_INPAINT_STRENGTH", "0.85"))
+    # 入口二換風格：以原照片為底重繪，第一段門窗不動（固定位置），第二段只對門窗低強度重繪（換外觀）。
+    # 純深度出圖看不出牆上哪裡是窗（深度是平的），窗會被畫成壁飾或層架；調高深度／邊緣強度也救不回來
+    # （2026-11-17 實測）
+    ENABLE_PHOTO_RESTYLE_INPAINT: bool = _flag("DESIGNBRIDGE_ENABLE_PHOTO_RESTYLE_INPAINT", "true")
+    # 0.95 實測會在白牆上憑空畫出窗、把窗簾畫成書架；調低保住牆面配置，代價是原本的顏色多留一點
+    PHOTO_RESTYLE_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_PHOTO_RESTYLE_STRENGTH", "0.88"))
+    # 第二段門窗的重繪強度：0.7 會把玻璃落地窗畫成實心門、0.82 會變成一幅畫。0 = 門窗維持原照片
+    PHOTO_RESTYLE_OPENING_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_PHOTO_RESTYLE_OPENING_STRENGTH", "0.6"))
+    # 家電與固定設備（冰箱、電視、洗衣機…）跟門窗一樣原樣保留，不然會被換成櫃子或直接消失
+    PHOTO_RESTYLE_PROTECT_FIXTURES: bool = _flag("DESIGNBRIDGE_PHOTO_RESTYLE_PROTECT_FIXTURES", "false")
+    # 邊緣 ControlNet 的線稿來源：seg（分割邊界，白牆上沒有線）｜photo（原照片的真實輪廓，含門框、踢腳板）
+    PHOTO_RESTYLE_EDGE_SOURCE: str = os.getenv("DESIGNBRIDGE_PHOTO_RESTYLE_EDGE_SOURCE", "seg").strip().lower()
+    PHOTO_RESTYLE_EDGE_SCALE: float = float(os.getenv("DESIGNBRIDGE_PHOTO_RESTYLE_EDGE_SCALE", "0.3"))
 
     # ── 視覺預處理：深度 + 分割（首次執行會下載模型）─────────────────────────
     ENABLE_DEPTH: bool = True
@@ -204,3 +222,11 @@ class Config:
     MOVE_FURNITURE_DEPTH_SCALE: float = float(os.getenv("DESIGNBRIDGE_MOVE_FURNITURE_DEPTH_SCALE", "0.5"))
     # 第二段只修貼上的家具本體＋邊緣：補回放大掉的細節、融光影；太高家具會被改掉，0 = 跳過
     MOVE_FURNITURE_HARMONIZE_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_MOVE_FURNITURE_HARMONIZE_STRENGTH", "0.3"))
+    # 照片搬家具：前後移動換算成像素要焦距，照片沒有就用這個水平視角估（手機主鏡頭約 65–75 度）
+    PHOTO_MOVE_HFOV: float = float(os.getenv("DESIGNBRIDGE_PHOTO_MOVE_HFOV", "70"))
+    # LaMa 補大洞會糊成一片：再用空房深度當 ControlNet 低強度重畫補回紋理；0.55 實測會在洞裡畫出馬桶，0 = 只用 LaMa
+    # regen：照平面圖用 3D 佔位＋原家具參考圖重畫（photo_regen）｜paste：原圖剪貼。regen 失敗會退回 paste
+    PHOTO_MOVE_MODE: str = os.getenv("DESIGNBRIDGE_PHOTO_MOVE_MODE", "regen").strip().lower()
+    # regen 每件家具一次生成幾張、挑輪廓最吻合的（AI 會把床頭畫高）
+    PHOTO_REGEN_CANDIDATES: int = int(os.getenv("DESIGNBRIDGE_PHOTO_REGEN_CANDIDATES", "2"))
+    PHOTO_MOVE_FILL_REFINE_STRENGTH: float = float(os.getenv("DESIGNBRIDGE_PHOTO_MOVE_FILL_REFINE_STRENGTH", "0.3"))
