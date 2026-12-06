@@ -4,7 +4,7 @@ import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { authFetch } from '@/config/api'
-import sceneBg from '@/assets/figma/room-bg.png'
+import sceneBg from '@/assets/figma/room-bg.webp'
 
 const route = useRoute()
 const router = useRouter()

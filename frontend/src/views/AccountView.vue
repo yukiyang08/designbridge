@@ -12,7 +12,7 @@ import { useAuth } from '@/composables/useAuth'
 import { useMe } from '@/composables/useMe'
 import AppNav from '@/components/shell/AppNav.vue'
 import { useFurnitureSelection } from '@/composables/useFurnitureSelection'
-import sceneBg from '@/assets/figma/room-bg.png'
+import sceneBg from '@/assets/figma/room-bg.webp'
 
 const { selectedCount } = useFurnitureSelection()
 const { user, signOut } = useAuth()

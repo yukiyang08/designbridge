@@ -12,15 +12,16 @@ import FengshuiDemo from '@/components/home/FengshuiDemo.vue'
 import CompareSlider from '@/components/home/CompareSlider.vue'
 import StyleDial from '@/components/home/StyleDial.vue'
 import StyleDeck from '@/components/home/StyleDeck.vue'
+import EditShowcase from '@/components/home/EditShowcase.vue'
 import QuoteShowcase from '@/components/home/QuoteShowcase.vue'
 import PanoShowcase from '@/components/home/PanoShowcase.vue'
 import HomeSplash from '@/components/home/HomeSplash.vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import heroBg from '@/assets/figma/room-bg.png'
+import heroBg from '@/assets/figma/room-bg.webp'
 import logo from '@/assets/brand/logo.svg'
-import thumbPlan from '@/assets/figma/entry-plan.png'
-import thumbPhoto from '@/assets/figma/entry-photo.png'
-import thumbScratch from '@/assets/figma/entry-scratch.png'
+import thumbPlan from '@/assets/figma/entry-plan.webp'
+import thumbPhoto from '@/assets/figma/entry-photo.webp'
+import thumbScratch from '@/assets/figma/entry-scratch.webp'
 
 const router = useRouter()
 const start = () => router.push('/start')
@@ -85,7 +86,7 @@ function untrack(e) {
   <div class="home">
     <HomeSplash />
     <header class="hero" @pointermove="track($event, 2, 2)" @pointerleave="untrack">
-      <div class="hero-bg" aria-hidden="true"><img :src="heroBg" alt="" /></div>
+      <div class="hero-bg" aria-hidden="true"><img :src="heroBg" alt="" fetchpriority="high" /></div>
       <AppNav />
 
       <div class="hero-body">
@@ -137,6 +138,7 @@ function untrack(e) {
       <CompareSlider />
       <StyleDial />
       <StyleDeck />
+      <EditShowcase />
 
       <QuoteShowcase />
 

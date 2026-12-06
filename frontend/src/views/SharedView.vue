@@ -1,10 +1,10 @@
 <script setup>
-/** 唯讀分享頁：不用登入，只看設計的標題、各空間目前那一版的圖與描述。 */
+/** 唯讀分享頁：不用登入，看各空間的效果圖、前後對照、尺寸、風格參考、家具清單與環景。 */
 import { ref, computed, watch, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { apiUrl } from '@/config/api'
-import sceneBg from '@/assets/figma/room-bg.png'
+import sceneBg from '@/assets/figma/room-bg.webp'
 
 const PanoramaViewer = defineAsyncComponent(() => import('@/components/PanoramaViewer.vue'))
 

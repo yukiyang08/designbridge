@@ -3,7 +3,7 @@
 import { onMounted, ref } from 'vue'
 import { authFetch, jsonFetch } from '@/config/api'
 import AppNav from '@/components/shell/AppNav.vue'
-import sceneBg from '@/assets/figma/room-bg.png'
+import sceneBg from '@/assets/figma/room-bg.webp'
 
 const users = ref([])
 const page = ref(1)

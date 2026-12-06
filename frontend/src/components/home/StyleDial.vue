@@ -6,10 +6,10 @@
  */
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { prefersReducedMotion } from '@/composables/useScrollProgress'
-import modern from '@/assets/home/modern.jpg'
-import industrial from '@/assets/home/industrial.jpg'
-import luxury from '@/assets/home/luxury.jpg'
-import country from '@/assets/home/country.jpg'
+import modern from '@/assets/home/modern.webp'
+import industrial from '@/assets/home/industrial.webp'
+import luxury from '@/assets/home/luxury.webp'
+import country from '@/assets/home/country.webp'
 
 const STYLES = [
   { id: 'modern', name: '現代', img: modern },
