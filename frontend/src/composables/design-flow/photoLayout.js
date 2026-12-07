@@ -8,6 +8,7 @@ import {
 } from './state'
 import { fengshuiRulesFor } from './fengshui'
 import { uploadFile } from './common'
+import { demoPhotoName } from '@/config/demo'
 import { furnitureLabel } from '@/config/furniture'
 import { settlePlacements } from '@/utils/roomGeometry'
 
@@ -159,6 +160,7 @@ export function uploadPhoto(file) {
     photoCurrent.value = 0
     photoDetection.value = null
     editPlacements.value = []
+    demoPhotoName.value = file?.name || ''
     spacePhotoPath.value = await uploadFile(file)
     photoVersions.value = [{ path: spacePhotoPath.value, url: spacePhoto.preview || mediaUrl(spacePhotoPath.value), label: '原照片', aligned: true }]
     if (!(await detectPhotoLayout())) throw new Error(photoLayoutError.value || '家具偵測失敗')

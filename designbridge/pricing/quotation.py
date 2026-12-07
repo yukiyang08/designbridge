@@ -82,7 +82,17 @@ def _parse_json_array(text: str) -> list[dict]:
             return json.loads(match.group(0))
         except json.JSONDecodeError:
             pass
-    return []
+    # Gemini 常漏掉 boxes_2d 的括號讓整段解析失敗：逐筆救，壞的那筆拿掉 boxes_2d（選填）再試
+    items = []
+    for m in re.finditer(r"\{[^{}]*\}", text):
+        obj = m.group(0)
+        for cand in (obj, re.sub(r",\s*\}", "}", re.sub(r'"boxes_2d"\s*:[^"]*', "", obj))):
+            try:
+                items.append(json.loads(cand))
+                break
+            except json.JSONDecodeError:
+                pass
+    return items
 
 
 def _parse_price(text: str) -> int | None:

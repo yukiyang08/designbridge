@@ -39,6 +39,9 @@ _SNAP_FRAC = 0.015
 # 實測圓形標記 <0.05%、門外弧線 ~0.3%、最小的工作陽台 3.4%
 _OUT_REACH = 10
 _OUT_POCKET_FRAC = 0.01
+# 種子落在模型屋外時，拿回室內的封閉區面積上限（佔非屋外比例；本例工作陽台約 2.6%）、找區塊的半徑（圖長邊比例）
+_RECLAIM_MAX_FRAC = 0.15
+_RECLAIM_REACH = 0.012
 # 淹水優先度上限，以建築外框對角線比例表示（約半個門寬）
 _OPEN_CAP = 0.03
 # 自動補種子的最小區塊面積（佔建築面積比例），擋掉牆角小凹槽
@@ -282,6 +285,37 @@ def _fit(mask: np.ndarray, H: int, W: int) -> np.ndarray:
     return np.asarray(Image.fromarray(mask.astype(np.uint8) * 255).resize((W, H), Image.NEAREST)) > 127
 
 
+def _reclaim_seeded_pockets(g: np.ndarray, outside: np.ndarray, seeds: list[dict]) -> np.ndarray:
+    """模型把細線圍起的空間（玻璃窗圍的工作陽台）判成屋外、而 Gemini 在那裡給了房間點時，
+    把規則式線條圍出的那塊封閉小區拿回室內；否則點會被當成門外雜點丟掉。"""
+    barrier = ndi.binary_dilation(g < _OUT_LINE_GRAY, iterations=1 + _OUT_CLOSE)
+    lab, n = ndi.label(~barrier)
+    if n == 0:
+        return outside
+    sizes = ndi.sum(~barrier, lab, range(1, n + 1))
+    rule_out_id = int(np.argmax(sizes)) + 1
+    H, W = g.shape
+    limit = _RECLAIM_MAX_FRAC * (~outside).sum()
+    r = max(3, round(_RECLAIM_REACH * max(H, W)))
+    for s in seeds:
+        try:
+            y, x = (min(lim - 1, max(0, int(float(v) / 1000 * lim))) for v, lim in zip(s["point"], (H, W)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not outside[y, x]:
+            continue
+        # 點常落在窗框、推拉窗線上：取附近一小圈裡最多的封閉區
+        win = lab[max(0, y - r):y + r, max(0, x - r):x + r]
+        ids, cnt = np.unique(win[win > 0], return_counts=True)
+        if not len(ids):
+            continue
+        cid = int(ids[np.argmax(cnt)])
+        if cid == rule_out_id or sizes[cid - 1] >= limit:
+            continue
+        outside = outside & ~ndi.binary_dilation(lab == cid, iterations=2 + _OUT_CLOSE)
+    return outside
+
+
 def segment_rooms(image_path: str, seeds: list[dict], wall_mask: np.ndarray | None = None,
                   outside_mask: np.ndarray | None = None) -> list[dict[str, Any]] | None:
     """依種子點把平面圖切成房間。
@@ -299,7 +333,7 @@ def segment_rooms(image_path: str, seeds: list[dict], wall_mask: np.ndarray | No
     wall = _wall_mask(g) if wall_mask is None else _fit(wall_mask, H, W)
 
     if outside_mask is not None:
-        outside = _fit(outside_mask, H, W)
+        outside = _reclaim_seeded_pockets(g, _fit(outside_mask, H, W), seeds)
     else:
         # 屋外 = 所有線條當屏障時最大的白色連通區（尺寸線不封閉，會被併進來）
         barrier = ndi.binary_dilation(g < _OUT_LINE_GRAY, iterations=1 + _OUT_CLOSE)
