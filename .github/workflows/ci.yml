@@ -57,11 +57,11 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key Yuki@34.173.161.114
+          ssh -i ~/.ssh/deploy_key Yuki@34.30.97.155
       - name: 確認後端有起來（模型在背景載入，health 不等它）
         run: |
           for i in $(seq 1 36); do
-            curl -sf https://designbridge.34-173-161-114.sslip.io/api/health && exit 0
+            curl -sf https://designbridge.34-30-97-155.sslip.io/api/health && exit 0
             sleep 5
           done
           exit 1
