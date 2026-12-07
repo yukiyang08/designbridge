@@ -127,6 +127,14 @@ def _build_gemini_parts(
     return parts
 
 
+def _off_thinking_level(model: str) -> str:
+    """3.8 起 flash 不收 minimal（400），改用 low；實測 low 對短回覆思考 token 為 0。"""
+    m = re.match(r"gemini-(\d+)\.(\d+)", model)
+    if m and (int(m.group(1)), int(m.group(2))) >= (3, 8):
+        return "low"
+    return "minimal"
+
+
 def _thinking_config(types, budget: int | None = None):
     """ThinkingConfig for the configured model, or None to leave it to the model.
     ``budget`` overrides Config.GEMINI_THINKING_BUDGET for a single call.
@@ -144,7 +152,7 @@ def _thinking_config(types, budget: int | None = None):
         # 3.x flash 用 thinking_level=minimal 才等於不思考；不設的話思考 token 會吃掉
         # max_output_tokens，輸出被截斷（composer 只剩「(#DDC8B4), yellow (#F」）
         if "flash" in Config.GEMINI_MODEL:
-            return types.ThinkingConfig(thinking_level="minimal")
+            return types.ThinkingConfig(thinking_level=_off_thinking_level(Config.GEMINI_MODEL))
         return None
     return types.ThinkingConfig(thinking_budget=budget)
 

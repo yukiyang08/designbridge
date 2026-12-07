@@ -17,6 +17,14 @@ def test_3x_flash_uses_minimal_thinking_level(monkeypatch):
     assert cfg.thinking_budget is None   # 3.x 不能送 thinking_budget=0
 
 
+def test_38_flash_uses_low_thinking_level(monkeypatch):
+    # 3.8 flash 收到 minimal 會回 400
+    for model in ("gemini-3.8-flash", "gemini-4.0-flash"):
+        cfg = _cfg(monkeypatch, model)
+        assert str(cfg.thinking_level.value).lower() == "low"
+        assert cfg.thinking_budget is None
+
+
 def test_2x_flash_turns_thinking_off_with_zero_budget(monkeypatch):
     cfg = _cfg(monkeypatch, "gemini-2.5-flash")
     assert cfg.thinking_budget == 0
